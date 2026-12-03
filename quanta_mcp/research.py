@@ -1,0 +1,475 @@
+"""The x402 client of Runbot's research service (agent-native plan 3.8).
+
+Configured by ``RUNBOT_RESEARCH_URL`` (pre-1.0: ``QUANTA_RESEARCH_URL``), the
+research service's base URL (``https://``; ``http://`` on a loopback host only). Without it the plugin has
+no research tools and never signs anything.
+
+One paid call (:meth:`ResearchDoor.call`):
+
+1. ``POST /research/skills/{skill_id}`` with ``{"input": …}``, unpaid;
+2. on **402**, read the challenge (the body's ``x402``, else the
+   ``PAYMENT-REQUIRED`` header) and pick the first requirement this plugin may
+   sign (:func:`quanta_mcp.wallet.check_requirement`: scheme, network
+   allowlist, USDC, validity);
+3. under the budget lock: check the user's limits (:mod:`quanta_mcp.limits`).
+   **Above a limit: no signature**, the call ends with ``limit_exceeded``;
+4. write the receipt (state ``signed``), sign, re-check the signed payload,
+   send the same request once with ``X-PAYMENT``. There is no retry loop:
+   one call signs at most one authorisation.
+
+Then ``GET /research/jobs/{job_id}`` (:meth:`ResearchDoor.job`) updates the
+receipt from the job's payment state (``settled`` with the transaction,
+``not_charged`` when the job failed), and ``POST /research/jobs/{job_id}/pay``
+(:meth:`ResearchDoor.pay`) pays a withheld result again through the same steps
+2–4, with its own receipt.
+
+Nothing of the payment is logged. Tool results carry the receipt's public
+fields, never the header or the key.
+
+Research-only mode (#3281 A6): with ``RUNBOT_RESEARCH_URL`` alone (no
+``RUNBOT_A2A_URL`` / ``RUNBOT_A2A_TOKEN_FILE``) the plugin has no account and
+no token. :meth:`ResearchDoor.register` with ``research_only=True`` then also
+adds ``quanta_start`` and ``quanta_tour``, the service's two free tools, and
+``quanta_start`` carries the local ``payment_choice``: x402 from the user's
+own wallet within its limits, or partner credits through a partner account
+(``RUNBOT_PARTNER_DOC_URL``, optional, is where the plugin points for that;
+unset, no URL is ever invented).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import json
+import logging
+import os
+import re
+from typing import Any, Mapping, Optional
+
+import httpx
+
+from urllib.parse import urlsplit
+
+from quanta_mcp.limits import ATOMIC_PER_USD, Budget, LimitExceeded, Limits, usd
+from quanta_mcp.receipts import ReceiptError, ReceiptStore, default_dir, settled_amount
+from quanta_mcp.settings import lookup, setting
+from quanta_mcp.wallet import (
+    KeyStore,
+    PaymentRefused,
+    Wallet,
+    WalletError,
+    check_requirement,
+)
+
+_SKILL_RE = re.compile(r"^[a-z][a-z0-9_.]{0,63}$")
+_JOB_RE = re.compile(r"^rj_[A-Za-z0-9_-]{43}$")
+_PATH_RE = re.compile(r"^/research/(skills/[a-z][a-z0-9_.]{0,63}|jobs/rj_[A-Za-z0-9_-]{43}(/pay)?)$")
+PAYMENT_HEADER = "X-PAYMENT"
+PAYMENT_REQUIRED_HEADER = "payment-required"
+MAX_CHALLENGE_BYTES = 64 * 1024
+#: Job states in which the job ended without success: nothing is settled.
+_UNSUCCESSFUL = frozenset({"failed", "cancelled", "expired"})
+
+logger = logging.getLogger(__name__)
+_RECEIPT_PUBLIC = ("receipt_id", "state", "scheme", "network", "amount_signed_usd", "amount_settled_atomic",
+                   "transaction", "job_id", "created_at")
+
+CALL_DESCRIPTION = (
+    "Run one Runbot research skill (GET the list from the service's /research/skills). A paid skill is "
+    "paid per call in USDC with x402 from the USER's own local wallet, within the USER's limits (per call, per "
+    "session, per day); a call above a limit is refused locally and nothing is signed. You cannot raise a limit: "
+    "only the user can, in the plugin settings. A paid call returns the job (202, payment authorised); it is "
+    "settled only if the job succeeds — follow it with quanta_research_job. Each payment leaves a receipt file "
+    "on the user's machine.")
+JOB_DESCRIPTION = (
+    "Read a research job by its job_id: its state and, once it succeeded and was settled, its result and the "
+    "payment receipt (transaction). A failed job is never charged. If the result is withheld because its "
+    "payment could not be settled, call quanta_research_pay(job_id).")
+PAY_DESCRIPTION = (
+    "Pay again for a research job whose result is withheld (its first settle was refused). Signed from the "
+    "user's wallet within the user's limits, like quanta_research_call.")
+START_DESCRIPTION = (
+    "Free, no wallet, no token: CALL THIS FIRST. What Runbot's research service does and never does, the "
+    "price list of its paid tools, the payment state and the next step, plus 'payment_choice': how this user "
+    "can pay (x402 from their own wallet within their limits, or partner credits through a partner account). "
+    "On a first run (payment_choice.first_run true) show payment_choice.user_message to the user and let "
+    "them choose before any paid call. Optional wallet: \"no_wallet\" | \"empty\" | \"funded\" | "
+    "\"partner_credits\" as the user told you.")
+TOUR_DESCRIPTION = (
+    "Free, no wallet, no token: the markets, the indicator catalogue and how research works, from the "
+    "service's shipped tour. Optional parts: a list of the parts to return (all by default).")
+STATUS_DESCRIPTION = (
+    "The user's x402 wallet settings: the limits, what this session and the last 24 h committed, the allowed "
+    "networks and where the receipts are. Never the key.")
+
+
+PARTNER_DOC_ENV = "RUNBOT_PARTNER_DOC_URL"
+
+
+def _dollars(atomic: int) -> str:
+    """``$1.00`` / ``$0.125``: two decimals at least, never a rounded-away cent."""
+    from decimal import Decimal
+    text = format((Decimal(atomic) / ATOMIC_PER_USD).normalize(), "f")
+    whole, _, frac = text.partition(".")
+    return f"${whole}.{frac.ljust(2, '0')}"
+
+
+def partner_doc_url(env: Mapping[str, str]) -> Optional[str]:
+    """The partner doc the plugin points to for credits, or ``None`` when unset.
+    A set value must be a plain ``https://`` URL: the assistant shows it to the
+    user as a link, so it is checked at start like every other setting."""
+    from quanta_mcp.client import ConfigError
+    name, value = lookup(env, "PARTNER_DOC_URL")
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    parts = urlsplit(raw)
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password \
+            or any(c.isspace() for c in raw):
+        raise ConfigError(f"{name} must be a plain https:// URL")
+    return raw
+
+
+def _decode_header(value: str) -> Optional[dict]:
+    if not value or len(value) > MAX_CHALLENGE_BYTES:
+        return None
+    try:
+        obj = json.loads(base64.b64decode(value.strip(), validate=True))
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def challenge_of(response: httpx.Response) -> Optional[dict]:
+    """The ``PaymentRequired`` of a 402: the body's ``x402`` (the research
+    door), the body itself, or the ``PAYMENT-REQUIRED`` header."""
+    body: Any = None
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    for candidate in ((body or {}).get("x402") if isinstance(body, dict) else None, body,
+                      _decode_header(response.headers.get(PAYMENT_REQUIRED_HEADER, ""))):
+        if isinstance(candidate, dict) and candidate.get("x402Version") == 2 \
+                and isinstance(candidate.get("accepts"), list):
+            return candidate
+    return None
+
+
+def _body(response: httpx.Response) -> Any:
+    try:
+        return response.json()
+    except ValueError:
+        return {"code": "not_json", "message": "The research service answered something that is not JSON."}
+
+
+class ResearchDoor:
+    def __init__(self, base_url: str, wallet: Wallet, budget: Budget, receipts: ReceiptStore, *,
+                 transport: Optional[httpx.AsyncBaseTransport] = None, partner_doc: Optional[str] = None):
+        from quanta_mcp.client import ConfigError, check_base_url
+        try:
+            self.base_url = check_base_url(base_url).rstrip("/")
+        except ConfigError:
+            raise ConfigError("RUNBOT_RESEARCH_URL must be a plain https:// base URL "
+                              "(http:// on a loopback host only)") from None
+        self.wallet = wallet
+        self.budget = budget
+        self.receipts = receipts
+        self._transport = transport
+        self.partner_doc = partner_doc
+
+    @classmethod
+    def from_env(cls, env: Optional[Mapping[str, str]] = None) -> Optional["ResearchDoor"]:
+        """``None`` when ``RUNBOT_RESEARCH_URL`` is unset (no research tools)."""
+        env = os.environ if env is None else env
+        url = setting(env, "RESEARCH_URL")
+        if not url:
+            return None
+        receipts = ReceiptStore(default_dir(env))
+        budget = Budget(Limits.from_env(env), receipts.spent_since)
+        wallet = Wallet(KeyStore.from_env(env), rpc_url=setting(env, "WALLET_RPC_URL"))
+        return cls(url, wallet, budget, receipts, partner_doc=partner_doc_url(env))
+
+    def url(self, path: str) -> str:
+        """The only URLs this door reaches: a research skill, a job, a job's pay."""
+        if not _PATH_RE.fullmatch(path):
+            raise ValueError("not a research door path")
+        return self.base_url + path
+
+    def _client(self) -> httpx.AsyncClient:
+        from quanta_mcp.client import USER_AGENT
+        return httpx.AsyncClient(transport=self._transport, follow_redirects=False,
+                                 timeout=60.0, headers={"user-agent": USER_AGENT})
+
+    # ------------------------------------------------------------ payment
+    async def _paid_request(self, http: httpx.AsyncClient, method: str, path: str, body: Optional[dict], *,
+                            tool: str, first: httpx.Response) -> dict:
+        """``first`` is the unpaid 402. Signs at most ONE authorisation."""
+        challenge = challenge_of(first)
+        if challenge is None:
+            return {"error": "payment_unreadable", "status": 402,
+                    "message": "The service asked for a payment this plugin cannot read. Nothing was signed."}
+        limits = self.budget.limits
+        refusals: list[dict] = []
+        chosen = None
+        for req in challenge["accepts"]:
+            try:
+                network = check_requirement(req, allow_mainnet=limits.allow_mainnet,
+                                            max_validity_s=limits.max_validity_s)
+            except PaymentRefused as refused:
+                refusals.append(refused.as_result())
+                continue
+            chosen = (req, network)
+            break
+        if chosen is None:
+            out = refusals[0] if refusals else {"error": "payment_unreadable",
+                                                "message": "The service offered no payment option. Nothing was "
+                                                           "signed and nothing was paid."}
+            first_body = _body(first)
+            return {**out, "status": 402, "quote": first_body.get("quote") if isinstance(first_body, dict) else None}
+        req, network = chosen
+        amount = int(req["amount"])
+        async with self.budget.lock:
+            try:
+                # Check + receipt under the cross-process lock: once the receipt
+                # (state "signed") is on disk, another plugin process counts it.
+                with self.receipts.process_lock():
+                    self.budget.check(amount)
+                    receipt = self.receipts.create(
+                        tool=tool, resource=path, scheme=req["scheme"], network=network.id, asset=req["asset"],
+                        pay_to=req["payTo"], amount_atomic=amount,
+                        valid_before=int(self.budget.now()) + int(req["maxTimeoutSeconds"]))
+            except LimitExceeded as exc:
+                return {**exc.as_result(), "status": 402}
+            except ReceiptError as exc:
+                return {"error": "receipts_unreadable", "message": f"{exc}. Nothing was signed."}
+            except OSError as exc:
+                return {"error": "receipts_unreadable",
+                        "message": f"The receipts directory cannot be locked ({type(exc).__name__}). Nothing was signed."}
+            try:
+                signed = await asyncio.to_thread(
+                    self.wallet.sign, req, network, resource=challenge.get("resource"),
+                    extensions=challenge.get("extensions"), max_validity_s=limits.max_validity_s)
+            except WalletError as exc:
+                self.receipts.update(receipt, state="not_sent")
+                return {"error": "wallet_unavailable", "message": f"The wallet cannot sign: {exc}. Nothing was paid."}
+            except Exception as exc:  # noqa: BLE001 — SDK / pydantic / RPC: the text may quote the payload
+                self.receipts.update(receipt, state="not_sent")
+                logger.error("x402 signing failed error=%s (nothing sent)", type(exc).__name__)
+                return {"error": "wallet_unavailable",
+                        "message": f"The wallet could not sign this payment ({type(exc).__name__}). Nothing was "
+                                   "sent and nothing was paid."}
+            self.receipts.update(receipt, valid_before=signed.facts.valid_before)
+            self.budget.commit(amount)
+        try:
+            response = await http.request(method, self.url(path), json=body, headers={PAYMENT_HEADER: signed.header})
+        except httpx.HTTPError as exc:
+            self.receipts.update(receipt, state="send_unknown")
+            return {"error": "research_unreachable", "receipt": self._public(receipt),
+                    "message": f"The paid request could not be completed ({type(exc).__name__}). The "
+                               "authorisation may or may not have reached the service; it is settled only if a "
+                               "job succeeds, and expires on its own."}
+        del signed
+        out = _body(response)
+        out = out if isinstance(out, dict) else {"result": out}
+        if response.status_code in (200, 202) and isinstance(out.get("job_id"), str):
+            self.receipts.update(receipt, job_id=out["job_id"], state="authorised",
+                                 strategy_hash=out.get("strategy_hash"))
+            self._apply_job_view(receipt, out)
+        else:
+            # main's paid.py (#3202): a /pay whose settle was refused (nothing
+            # moved) answers a fresh 402 with payment.state payment_required;
+            # anything else non-2xx is the rail refusing the authorisation.
+            # A 5xx, or a 2xx without a job, says nothing about the
+            # authorisation: it may be held, so it stays counted until expiry.
+            payment = out.get("payment") if isinstance(out.get("payment"), dict) else {}
+            due = response.status_code == 402 and payment.get("state") == "payment_required"
+            if due:
+                state = "payment_required"
+            elif 400 <= response.status_code < 500:
+                state = "refused"
+            else:
+                state = "send_unknown"
+            self.receipts.update(receipt, state=state,
+                                 job_id=out.get("job_id") if isinstance(out.get("job_id"), str) else None)
+            out.pop("x402", None)
+        return {**out, "status": response.status_code, "receipt": self._public(receipt)}
+
+    def _public(self, receipt: dict) -> dict:
+        return {k: receipt.get(k) for k in _RECEIPT_PUBLIC}
+
+    def _apply_job_view(self, receipt: dict, view: dict) -> None:
+        payment = view.get("payment") if isinstance(view.get("payment"), dict) else {}
+        state = payment.get("state")
+        if state == "settled":
+            got = payment.get("receipt") if isinstance(payment.get("receipt"), dict) else {}
+            signed = int(receipt["amount_signed_atomic"])
+            reported = got.get("amount")
+            trusted = settled_amount(receipt.get("scheme"), signed, reported)
+            if trusted is None and receipt.get("scheme") == "upto" and reported is not None:
+                logger.warning("x402 settle amount reported by the service is not 0..ceiling: the signed "
+                               "ceiling is counted instead receipt=%s", receipt["receipt_id"])
+            transaction = got.get("transaction") if isinstance(got.get("transaction"), str) else None
+            self.receipts.update(receipt, state="settled", transaction=transaction,
+                                 amount_settled_atomic=str(signed if trusted is None else trusted),
+                                 settled_at=receipt["updated_at"])
+        elif state == "unconfirmed":
+            self.receipts.update(receipt, state="unconfirmed")
+        elif state == "payment_required":
+            self.receipts.update(receipt, state="payment_required")
+        elif view.get("state") in _UNSUCCESSFUL and receipt["state"] not in ("settled", "unconfirmed"):
+            self.receipts.update(receipt, state="not_charged")
+
+    # -------------------------------------------------------------- calls
+    async def call(self, skill_id: str, payload: Any) -> dict:
+        if not isinstance(skill_id, str) or not _SKILL_RE.fullmatch(skill_id):
+            return {"error": "invalid_skill", "message": "Not a research skill id."}
+        body = {"input": payload if payload is not None else {}}
+        path = f"/research/skills/{skill_id}"
+        async with self._client() as http:
+            try:
+                first = await http.post(self.url(path), json=body)
+            except httpx.HTTPError as exc:
+                return {"error": "research_unreachable", "message": f"The research service is unreachable "
+                                                                    f"({type(exc).__name__}). Nothing was paid."}
+            if first.status_code != 402:
+                out = _body(first)
+                return {**(out if isinstance(out, dict) else {"result": out}), "status": first.status_code}
+            return await self._paid_request(http, "POST", path, body, tool=skill_id, first=first)
+
+    async def job(self, job_id: str) -> dict:
+        if not isinstance(job_id, str) or not _JOB_RE.fullmatch(job_id):
+            return {"error": "invalid_job", "message": "Not a research job id."}
+        async with self._client() as http:
+            try:
+                response = await http.get(self.url(f"/research/jobs/{job_id}"))
+            except httpx.HTTPError as exc:
+                return {"error": "research_unreachable", "message": f"The research service is unreachable "
+                                                                    f"({type(exc).__name__})."}
+        out = _body(response)
+        out = out if isinstance(out, dict) else {"result": out}
+        receipts = [r for r in self.receipts.for_job(job_id) if r["state"] != "not_sent"]
+        if receipts:
+            latest = receipts[-1] if len(receipts) == 1 else max(receipts, key=lambda r: r["created_at"])
+            if response.status_code == 402:
+                self.receipts.update(latest, state="payment_required")
+            elif response.status_code == 200:
+                self._apply_job_view(latest, out)
+            out["receipt"] = self._public(latest)
+        out.pop("x402", None)
+        if response.status_code == 402:
+            out["next_step"] = "The result is withheld until paid: call quanta_research_pay with this job_id."
+        return {**out, "status": response.status_code}
+
+    async def pay(self, job_id: str) -> dict:
+        if not isinstance(job_id, str) or not _JOB_RE.fullmatch(job_id):
+            return {"error": "invalid_job", "message": "Not a research job id."}
+        path = f"/research/jobs/{job_id}/pay"
+        tool = next((r["tool"] for r in self.receipts.for_job(job_id)), "research.pay")
+        async with self._client() as http:
+            try:
+                first = await http.post(self.url(path))
+            except httpx.HTTPError as exc:
+                return {"error": "research_unreachable", "message": f"The research service is unreachable "
+                                                                    f"({type(exc).__name__}). Nothing was paid."}
+            if first.status_code != 402:
+                out = _body(first)
+                return {**(out if isinstance(out, dict) else {"result": out}), "status": first.status_code}
+            return await self._paid_request(http, "POST", path, None, tool=tool, first=first)
+
+    def status(self) -> dict:
+        try:
+            view = self.budget.view()
+        except ReceiptError as exc:
+            return {"error": "receipts_unreadable", "message": str(exc)}
+        networks = (["eip155:8453"] if self.budget.limits.allow_mainnet else []) + ["eip155:84532"]
+        return {**view, "networks": networks, "receipts_dir": str(self.receipts.dir),
+                "key": self.wallet.keys.where(), "research_url": self.base_url}
+
+    def payment_choice(self) -> dict:
+        """The two ways this user can pay, built locally from the user's own
+        settings (never from server text): x402 within the limits, or partner
+        credits. ``first_run`` is true while no payment receipt exists here."""
+        try:
+            first_run: Optional[bool] = not self.receipts.all()
+        except ReceiptError:
+            first_run = None
+        limits = self.budget.limits
+        network = ("the network the service asks for: Base mainnet (real USDC) or Base Sepolia (test USDC)"
+                   if limits.allow_mainnet
+                   else "Base Sepolia test USDC only (mainnet is off: RUNBOT_WALLET_TESTNET_ONLY)")
+        caps = [f"at most {_dollars(atomic)} {label}" for atomic, label in (
+            (limits.per_call_atomic, "per call"), (limits.per_session_atomic, "per session"),
+            (limits.per_day_atomic, "per rolling 24 h")) if atomic is not None]
+        limits_text = ("; ".join(caps) + "; a call above a limit is refused and nothing is signed") if caps \
+            else "no spending limit set (the user can set one)"
+        x402_limits = [
+            limits_text,
+            "only the user can set or change these limits, in the plugin's settings (RUNBOT_WALLET_LIMIT_*)",
+            f"network: {network}",
+            "needs a funded wallet on this machine: runbot-mcp-wallet set-key, then runbot-mcp-wallet address --full "
+            "(install runbot-mcp[wallet])",
+            "a payment is settled only if the job succeeds; each one leaves a receipt file on this machine",
+            "research only: no account, no trading, no live bots, no custody of funds",
+        ]
+        if self.partner_doc:
+            partner_text = ("Use partner credits instead of a wallet: open an account with a Runbot partner and "
+                            f"pay with its prepaid credits. How: {self.partner_doc}")
+        else:
+            partner_text = ("Partner credits are available through a partner account (a Runbot partner's own "
+                            "app); no partner link is configured in this plugin.")
+        user_message = (
+            "Runbot research is free to explore (start, tour). Paid research tools can be paid two ways: "
+            "(1) x402, per call in USDC from your own wallet on this machine, within your settings ("
+            + x402_limits[0] + "; " + x402_limits[2] + "); or (2) " + partner_text[0].lower() + partner_text[1:])
+        return {
+            "first_run": first_run,
+            "options": [
+                {"id": "x402", "summary": "Pay per call in USDC with x402 from the user's own wallet on this machine.",
+                 "limits": limits.view(), "key_store": self.wallet.keys.where(), "limitations": x402_limits},
+                {"id": "partner_credits", "summary": partner_text, "doc_url": self.partner_doc},
+            ],
+            "user_message": user_message,
+        }
+
+    async def start(self, wallet: Optional[str] = None) -> dict:
+        """The service's free ``start``, plus the local ``payment_choice``."""
+        out = await self.call("start", {"wallet": wallet} if wallet is not None else {})
+        out["payment_choice"] = self.payment_choice()
+        return out
+
+    # -------------------------------------------------------------- tools
+    def register(self, server: Any, *, research_only: bool = False) -> None:
+        """Add the research tools to an MCP server (stdio bridge only).
+        ``research_only`` (no account configured) also adds ``quanta_start``
+        and ``quanta_tour``, the service's free tools."""
+        door = self
+
+        if research_only:
+            @server.tool(description=START_DESCRIPTION)
+            async def quanta_start(wallet: Optional[str] = None) -> dict:
+                return await door.start(wallet)
+
+            @server.tool(description=TOUR_DESCRIPTION)
+            async def quanta_tour(parts: Optional[list[str]] = None) -> dict:
+                return await door.call("tour", {"parts": parts} if parts is not None else {})
+
+        @server.tool(description=CALL_DESCRIPTION)
+        async def quanta_research_call(skill_id: str, input: Optional[dict[str, Any]] = None) -> dict:
+            return await door.call(skill_id, input)
+
+        @server.tool(description=JOB_DESCRIPTION)
+        async def quanta_research_job(job_id: str) -> dict:
+            return await door.job(job_id)
+
+        @server.tool(description=PAY_DESCRIPTION)
+        async def quanta_research_pay(job_id: str) -> dict:
+            return await door.pay(job_id)
+
+        @server.tool(description=STATUS_DESCRIPTION)
+        async def quanta_wallet_status() -> dict:
+            return door.status()
+
+
+__all__ = ["ResearchDoor", "challenge_of", "usd"]
