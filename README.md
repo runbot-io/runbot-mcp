@@ -125,9 +125,9 @@ enforced on your machine, and a call above it is refused with nothing signed.
 | `RUNBOT_WALLET_LIMIT_PER_DAY_USD` | no limit | the last 24 h, rolling, across sessions |
 | `RUNBOT_WALLET_MAX_VALIDITY_S` | the service's `maxTimeoutSeconds` | the longest an authorisation may stay valid |
 | `RUNBOT_WALLET_TESTNET_ONLY` | `false` | `true` refuses Base mainnet (real USDC) |
-| `RUNBOT_WALLET_KEY_FILE` | — (OS keychain) | an explicit key file (mode 600) on a machine with no keychain |
+| `RUNBOT_WALLET_KEY_FILE` | — (OS keychain) | an explicit key file (mode 600; on Windows its folder's access rights apply) on a machine with no keychain |
 | `RUNBOT_WALLET_RECEIPTS_DIR` | `~/.local/share/runbot-mcp/receipts` | where receipts are written |
-| `RUNBOT_WALLET_RPC_URL` | — | optional Base RPC: lets an `upto` payment carry a gas-sponsored USDC permit |
+| `RUNBOT_WALLET_RPC_URL` | — | optional Base RPC: lets an `upto` payment carry a gas-sponsored USDC permit, and lets `quanta_start` show your USDC balance |
 
 The plugin pays on the network the service's payment request names: **Base
 mainnet** for the production service, **Base Sepolia** (test USDC) for a test one.
@@ -148,10 +148,22 @@ Secret Service on a Linux desktop). There is no silent fallback to a file, and
 keyring's `fail` and plaintext backends are refused: on a machine without a
 keychain, set `RUNBOT_WALLET_KEY_FILE` yourself.
 
+**Windows.** A key file or token file is checked for mode 600 on Linux and macOS
+only: Windows reports every writable file as `0o666` and protects files with
+access rights (ACLs) instead, so there the check is not applied. Keep such a file
+under your own user profile.
+
+**Where the settings are read.** The plugin reads them from its registration; the
+`runbot-mcp-wallet` command reads the same variables from the shell you run it in.
+`runbot-mcp-wallet status` says so and names the setting that decided
+`mainnet_allowed`; ask `quanta_wallet_status()` to see what the plugin applies.
+
 ## Tools
 
 **Free, no wallet needed:** `quanta_start` (what the service does, its price list,
-your payment choice), `quanta_tour` (markets, indicator catalogue, strategy schema),
+your payment choice, and `local_wallet`: whether a key is set up and, with
+`RUNBOT_WALLET_RPC_URL`, its USDC balance; a balance that cannot be read is said,
+never guessed), `quanta_tour` (markets, indicator catalogue, strategy schema),
 and through `quanta_research_call`: `strategy.validate`, `markets.read`.
 
 **Paid per call:** through `quanta_research_call(skill_id, input)` —

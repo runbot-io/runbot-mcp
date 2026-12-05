@@ -5,9 +5,10 @@
 Service on a Linux desktop) under service ``runbot-mcp``, user
 ``x402-wallet`` (a key stored by a pre-1.0 ``quanta-mcp`` under service
 ``quanta-mcp`` is still read). Where no keychain exists (a headless Linux box),
-the user chooses a file explicitly with ``RUNBOT_WALLET_KEY_FILE``: it must be mode
-0600 and owned by the user, or the plugin refuses to read it. There is no
-silent fallback from the keychain to a file.
+the user chooses a file explicitly with ``RUNBOT_WALLET_KEY_FILE``: on POSIX it
+must be mode 0600 and owned by the user, or the plugin refuses to read it (on
+Windows the mode bits say nothing and the file's ACL rules:
+:mod:`quanta_mcp.files`). There is no silent fallback from the keychain to a file.
 
 The key is loaded for one signature and dropped. It is never logged, never
 put in a tool result, a receipt or an error message, and never sent: only the
@@ -43,12 +44,12 @@ import os
 import re
 import stat
 import sys
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from quanta_mcp.files import readable_by_others, write_private
 from quanta_mcp.settings import setting
 
 SCHEME_EXACT, SCHEME_UPTO = "exact", "upto"
@@ -87,6 +88,11 @@ NETWORKS = {n.id: n for n in (BASE_SEPOLIA, BASE_MAINNET)}
 class WalletError(RuntimeError):
     """The wallet cannot sign (no key, bad key file, SDK missing). The message
     never contains the key."""
+
+
+class NoKeyError(WalletError):
+    """No key is stored at all (no key file, nothing in the keychain): the
+    wallet is not set up, as opposed to a key that cannot be read."""
 
 
 class PaymentRefused(ValueError):
@@ -246,10 +252,10 @@ class KeyStore:
         try:
             st = self.key_file.stat()
         except FileNotFoundError:
-            raise WalletError(f"no wallet key file at {self.key_file}: run runbot-mcp-wallet set-key") from None
+            raise NoKeyError(f"no wallet key file at {self.key_file}: run runbot-mcp-wallet set-key") from None
         if not stat.S_ISREG(st.st_mode):
             raise WalletError(f"{self.key_file} is not a regular file")
-        if st.st_mode & 0o077:
+        if readable_by_others(st):  # POSIX bits only: Windows reports 0o666 for any file (quanta_mcp.files)
             raise WalletError(f"{self.key_file} is readable by others: chmod 600 it (the key is not read)")
         if hasattr(os, "getuid") and st.st_uid != os.getuid():
             raise WalletError(f"{self.key_file} is not owned by this user (the key is not read)")
@@ -257,7 +263,7 @@ class KeyStore:
     def load(self) -> str:
         if self.key_file is not None:
             self._check_file()
-            key = self.key_file.read_text().strip()
+            key = self.key_file.read_text(encoding="utf-8").strip()
         else:
             kr = self._kr()
             try:
@@ -267,7 +273,7 @@ class KeyStore:
                 raise WalletError(f"the OS keychain cannot be read ({type(exc).__name__}); on a machine without "
                                   "one, set RUNBOT_WALLET_KEY_FILE to a mode-600 file") from None
             if not key:
-                raise WalletError("no wallet key in the OS keychain: run runbot-mcp-wallet set-key")
+                raise NoKeyError("no wallet key in the OS keychain: run runbot-mcp-wallet set-key")
         if not _KEY_RE.fullmatch(key):
             raise WalletError(f"the wallet key in {self.where()} is not a 32-byte hex private key")
         return key
@@ -278,18 +284,7 @@ class KeyStore:
             raise WalletError("not a 32-byte hex private key")
         if self.key_file is not None:
             self.key_file.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=self.key_file.parent, prefix=".wallet-", suffix=".tmp")
-            try:
-                os.fchmod(fd, 0o600)
-                with os.fdopen(fd, "w") as f:
-                    f.write(key + "\n")
-                os.replace(tmp, self.key_file)
-            except BaseException:
-                try:
-                    os.unlink(tmp)
-                except FileNotFoundError:
-                    pass
-                raise
+            write_private(self.key_file, key + "\n", prefix=".wallet-")
             return
         kr = self._kr()
         try:
@@ -315,6 +310,50 @@ def _rpc_chain_id(rpc_url: str) -> int:
     r = httpx.post(rpc_url, json={"jsonrpc": "2.0", "id": 1, "method": "eth_chainId", "params": []}, timeout=15,
                    headers={"user-agent": "runbot-mcp-wallet"})
     return int(r.json()["result"], 16)
+
+
+#: ``balanceOf(address)`` selector (ERC-20).
+_BALANCE_OF = "0x70a08231"
+
+
+def _rpc(rpc_url: str, method: str, params: list) -> Any:
+    """One JSON-RPC call. Raises :class:`WalletError` naming what failed, never
+    the URL (an RPC URL often carries the provider's API key)."""
+    import httpx
+    try:
+        r = httpx.post(rpc_url, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=15,
+                       headers={"user-agent": "runbot-mcp-wallet"})
+        body = r.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise WalletError(f"RUNBOT_WALLET_RPC_URL did not answer {method} ({type(exc).__name__})") from None
+    if not isinstance(body, dict) or "result" not in body:
+        raise WalletError(f"RUNBOT_WALLET_RPC_URL refused {method} (HTTP {r.status_code})")
+    return body["result"]
+
+
+def _hex_int(value: Any, what: str) -> int:
+    try:
+        return int(value, 16)
+    except (TypeError, ValueError):
+        raise WalletError(f"RUNBOT_WALLET_RPC_URL answered an unreadable {what}") from None
+
+
+def rpc_network(rpc_url: str) -> Network:
+    """The network ``rpc_url`` serves, among the ones this plugin pays on."""
+    chain_id = _hex_int(_rpc(rpc_url, "eth_chainId", []), "chain id")
+    for network in NETWORKS.values():
+        if network.chain_id == chain_id:
+            return network
+    raise WalletError(f"RUNBOT_WALLET_RPC_URL serves chain {chain_id}, not a network this plugin pays on "
+                      f"({', '.join(NETWORKS)})")
+
+
+def usdc_balance_atomic(rpc_url: str, network: Network, address: str) -> int:
+    """The USDC balance of ``address`` on ``network``, in atomic units (6 decimals)."""
+    if not is_address(address):
+        raise WalletError("not an address")
+    data = _BALANCE_OF + address[2:].lower().rjust(64, "0")
+    return _hex_int(_rpc(rpc_url, "eth_call", [{"to": network.asset, "data": data}, "latest"]), "balance")
 
 
 class Wallet:
@@ -388,13 +427,31 @@ class Wallet:
 
 # --------------------------------------------------------------------------- CLI
 
+#: Why ``status`` here can differ from ``quanta_wallet_status`` (#3423 M5): both
+#: read the same RUNBOT_WALLET_* variables, each from its OWN environment.
+SETTINGS_NOTE = ("this shell's environment. The MCP server reads the same RUNBOT_WALLET_* variables from its own "
+                 "registration (the env block of its MCP config), which this command does not see: set them here "
+                 "too, or ask quanta_wallet_status, to see what the server applies.")
+
 
 def _short(address: str) -> str:
-    return address[:6] + "…" + address[-4:]
+    # ASCII only: a Windows console (cp1252) shows an ellipsis character as garbage (#3423 M4).
+    return address[:6] + "..." + address[-4:]
+
+
+def _console_never_crashes() -> None:
+    """A character the console cannot encode is replaced, never a crash (#3423 M4)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(errors="replace")
+            except (ValueError, OSError):
+                pass
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    from quanta_mcp.limits import Budget, Limits, LimitsConfigError
+    from quanta_mcp.limits import Budget, Limits, LimitsConfigError, networks_for
     from quanta_mcp.receipts import ReceiptError, ReceiptStore, default_dir
 
     parser = argparse.ArgumentParser(prog="runbot-mcp-wallet", description="The runbot-mcp x402 wallet.")
@@ -406,6 +463,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     sub.add_parser("status", help="where the key is, the limits and what was spent")
     sub.add_parser("receipts", help="the local payment receipts")
     args = parser.parse_args(argv)
+    _console_never_crashes()
     keys = KeyStore.from_env()
     try:
         if args.cmd == "set-key":
@@ -424,10 +482,16 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 0
         store = ReceiptStore(default_dir())
         if args.cmd == "status":
-            budget = Budget(Limits.from_env(), store.spent_since)
-            print(json.dumps({"key": keys.where(), "receipts": str(store.dir), **budget.view()}, indent=2))
+            limits = Limits.from_env()
+            budget = Budget(limits, store.spent_since)
+            print(json.dumps({"key": keys.where(), "receipts": str(store.dir), **budget.view(),
+                              "networks": networks_for(limits), "settings_read_from": SETTINGS_NOTE}, indent=2))
             return 0
-        for r in store.all():
+        receipts = store.all()
+        if not receipts:
+            print(f"no receipts yet in {store.dir} (a receipt is written for each paid call)")
+            return 0
+        for r in receipts:
             print(json.dumps({k: r.get(k) for k in ("created_at", "tool", "job_id", "state", "amount_signed_usd",
                                                     "amount_settled_atomic", "transaction", "network")}))
         return 0

@@ -15,6 +15,7 @@ from quanta_mcp import client as qc
 from quanta_mcp.client import A2AClient, ConfigError, DoorConfig, DoorError
 
 PKG = Path(qc.__file__).resolve().parent
+POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits: Windows reports 0o666 (quanta_mcp.files)")
 
 
 @pytest.mark.parametrize("url", ["https://app.example", "https://app.example/", "http://127.0.0.1:8017",
@@ -30,6 +31,7 @@ def test_refused_urls(url):
         qc.check_base_url(url)
 
 
+@POSIX_ONLY
 @pytest.mark.parametrize("mode", [0o644, 0o640, 0o604, 0o660, 0o666])
 def test_a_token_file_readable_beyond_its_owner_refuses_to_start(token_file, mode):
     os.chmod(token_file, mode)

@@ -1,0 +1,52 @@
+name: tests
+
+# The suite on Linux and Windows, every supported Python (#3423: a Windows-only
+# break stopped every payment, and no run on Windows existed to see it).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: pytest (${{ matrix.os }}, py${{ matrix.python }}, mcp ${{ matrix.sdk }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.10", "3.11", "3.12"]
+        sdk: ["2.x"]
+        include:
+          # The package also runs on the 1.x SDK (Runbot's hosted endpoint).
+          - os: ubuntu-latest
+            python: "3.12"
+            sdk: "1.x"
+          - os: windows-latest
+            python: "3.12"
+            sdk: "1.x"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          # constraints.txt is resolved on Python 3.12: older interpreters take the ranges.
+          if [ "${{ matrix.python }}" = "3.12" ] && [ "${{ matrix.sdk }}" = "2.x" ]; then
+            python -m pip install -c constraints.txt -e '.[test]'
+          else
+            python -m pip install -e '.[test]'
+          fi
+          if [ "${{ matrix.sdk }}" = "1.x" ]; then
+            python -m pip install 'mcp>=1.29.1,<2'
+          fi
+      - name: Test
+        run: python -m pytest -q

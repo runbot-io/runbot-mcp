@@ -7,7 +7,8 @@ Where: ``RUNBOT_WALLET_RECEIPTS_DIR``, default
 ``$XDG_DATA_HOME/runbot-mcp/receipts`` (``~/.local/share/runbot-mcp/receipts``).
 A pre-1.0 ``quanta-mcp`` receipts directory is kept in use when it exists and
 the new one does not, so earlier receipts still count.
-The directory is mode 0700 and each file 0600, written atomically.
+The directory is mode 0700 and each file 0600, written atomically
+(:func:`quanta_mcp.files.write_private`, the same on Windows).
 
 A receipt is created BEFORE the signature leaves the machine (state
 ``signed``), so a crash between signing and the answer still leaves a record
@@ -47,12 +48,12 @@ import json
 import os
 import re
 import secrets
-import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
 
+from quanta_mcp.files import write_private
 from quanta_mcp.limits import usd
 from quanta_mcp.settings import setting
 
@@ -122,20 +123,7 @@ class ReceiptStore:
     def _write(self, receipt: dict) -> None:
         self._ensure_dir()
         path = self._path(receipt["receipt_id"])
-        fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=".receipt-", suffix=".tmp")
-        try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w") as f:
-                json.dump(receipt, f, indent=2, sort_keys=True)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except FileNotFoundError:
-                pass
-            raise
+        write_private(path, json.dumps(receipt, indent=2, sort_keys=True), prefix=".receipt-")
 
     def create(self, *, tool: str, resource: str, scheme: str, network: str, asset: str, pay_to: str,
                amount_atomic: int, valid_before: int) -> dict:
@@ -176,7 +164,7 @@ class ReceiptStore:
         out = []
         for path in sorted(self.dir.glob("*.json")):
             try:
-                receipt = json.loads(path.read_text())
+                receipt = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 raise ReceiptError(f"receipt {path.name} is unreadable: payments stop until it is fixed") from None
             if not isinstance(receipt, dict) or receipt.get("state") not in STATES:

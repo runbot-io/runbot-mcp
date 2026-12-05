@@ -34,6 +34,7 @@ from quanta_mcp.research import ResearchDoor
 from quanta_mcp.wallet import KeyStore, Wallet, WalletError
 
 NOW = 1_795_700_000.0
+POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits: Windows reports 0o666 (quanta_mcp.files)")
 
 
 class Clock:
@@ -107,8 +108,9 @@ async def test_exact_paid_call_signs_once_and_writes_the_receipt(tmp_path, key_f
     assert receipt["strategy_hash"] == "sha256:" + "0" * 64
     assert out["receipt"]["receipt_id"] == receipt["receipt_id"]
     d = tmp_path / "receipts"
-    assert oct(d.stat().st_mode & 0o777) == "0o700"
-    assert all(oct(p.stat().st_mode & 0o777) == "0o600" for p in d.glob("*.json"))
+    if os.name != "nt":  # POSIX mode bits only (quanta_mcp.files)
+        assert oct(d.stat().st_mode & 0o777) == "0o700"
+        assert all(oct(p.stat().st_mode & 0o777) == "0o600" for p in d.glob("*.json"))
 
     job = await door.job(JOB_ID)
     assert job["status"] == 200 and job["result"] == {"metrics": {"return_pct": 12.5}}
@@ -422,6 +424,7 @@ async def test_the_key_never_appears_in_logs_results_receipts_or_requests(tmp_pa
         assert acct.address.lower() not in p.read_text().lower()
 
 
+@POSIX_ONLY
 def test_a_key_file_readable_by_others_is_refused(tmp_path, key_hex):
     p = tmp_path / "loose.key"
     p.write_text(key_hex)
@@ -475,7 +478,8 @@ def test_no_keychain_is_an_explicit_error_not_a_silent_file(tmp_path):
 def test_the_key_file_store_writes_mode_600(tmp_path, key_hex):
     p = tmp_path / "sub" / "wallet.key"
     KeyStore(p).store(key_hex)
-    assert oct(p.stat().st_mode & 0o777) == "0o600"
+    if os.name != "nt":  # POSIX mode bits only (quanta_mcp.files)
+        assert oct(p.stat().st_mode & 0o777) == "0o600"
     assert KeyStore(p).load() == key_hex
     with pytest.raises(WalletError):
         KeyStore(p).store("not a key")

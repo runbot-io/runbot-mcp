@@ -14,10 +14,11 @@ import pytest
 from fake_door import TOKEN, FakeDoor
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from proc_env import base_env
 
 
 def _env(url, token_file):
-    return {"PATH": os.environ.get("PATH", ""), "QUANTA_A2A_URL": url, "QUANTA_A2A_TOKEN_FILE": str(token_file)}
+    return base_env(QUANTA_A2A_URL=url, QUANTA_A2A_TOKEN_FILE=token_file)
 
 
 @pytest.mark.asyncio
@@ -57,7 +58,8 @@ async def test_a_stdio_session_runs_a_turn_and_leaks_no_token(token_file, tmp_pa
 
 
 @pytest.mark.parametrize("mode,url,needle", [
-    (0o644, "http://127.0.0.1:9", "mode 600"),
+    pytest.param(0o644, "http://127.0.0.1:9", "mode 600",
+                 marks=pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits (quanta_mcp.files)")),
     (0o600, "http://app.example", "https://"),
 ])
 def test_the_server_refuses_to_start(token_file, mode, url, needle):

@@ -32,7 +32,8 @@ no token. :meth:`ResearchDoor.register` with ``research_only=True`` then also
 adds ``quanta_start`` and ``quanta_tour``, the service's two free tools, and
 ``quanta_start`` carries the local ``payment_choice``: x402 from the user's
 own wallet within its limits, or partner credits through a partner account
-(``RUNBOT_PARTNER_DOC_URL``, optional, is where the plugin points for that;
+(``RUNBOT_PARTNER_DOC_URL``, optional, is where the plugin points for that,
+else the https link the service's ``start`` offers as ``partner.doc_url``;
 unset, no URL is ever invented).
 """
 
@@ -51,15 +52,18 @@ import httpx
 
 from urllib.parse import urlsplit
 
-from quanta_mcp.limits import ATOMIC_PER_USD, Budget, LimitExceeded, Limits, usd
+from quanta_mcp.limits import ATOMIC_PER_USD, Budget, LimitExceeded, Limits, networks_for, usd
 from quanta_mcp.receipts import ReceiptError, ReceiptStore, default_dir, settled_amount
 from quanta_mcp.settings import lookup, setting
 from quanta_mcp.wallet import (
     KeyStore,
+    NoKeyError,
     PaymentRefused,
     Wallet,
     WalletError,
     check_requirement,
+    rpc_network,
+    usdc_balance_atomic,
 )
 
 _SKILL_RE = re.compile(r"^[a-z][a-z0-9_.]{0,63}$")
@@ -85,7 +89,9 @@ CALL_DESCRIPTION = (
 JOB_DESCRIPTION = (
     "Read a research job by its job_id: its state and, once it succeeded and was settled, its result and the "
     "payment receipt (transaction). A failed job is never charged. If the result is withheld because its "
-    "payment could not be settled, call quanta_research_pay(job_id).")
+    "payment could not be settled, call quanta_research_pay(job_id). A backtest result lists every trade, paged: "
+    "the default read has the metrics, the monthly aggregate and the first trades; read the rest with "
+    "part=\"trades\", offset=next_offset (limit up to 500). A job and its result expire 24 h after it was created.")
 PAY_DESCRIPTION = (
     "Pay again for a research job whose result is withheld (its first settle was refused). Signed from the "
     "user's wallet within the user's limits, like quanta_research_call.")
@@ -94,11 +100,17 @@ START_DESCRIPTION = (
     "price list of its paid tools, the payment state and the next step, plus 'payment_choice': how this user "
     "can pay (x402 from their own wallet within their limits, or partner credits through a partner account). "
     "On a first run (payment_choice.first_run true) show payment_choice.user_message to the user and let "
-    "them choose before any paid call. Optional wallet: \"no_wallet\" | \"empty\" | \"funded\" | "
-    "\"partner_credits\" as the user told you.")
+    "them choose before any paid call. 'local_wallet' is what this machine has: the key (keychain or file) "
+    "and, when RUNBOT_WALLET_RPC_URL is set, its USDC balance; an unread balance is said, never guessed. "
+    "Optional wallet: \"no_wallet\" | \"empty\" | \"funded\" | \"partner_credits\" as the user told you "
+    "(it wins over the local reading).")
 TOUR_DESCRIPTION = (
-    "Free, no wallet, no token: the markets, the indicator catalogue and how research works, from the "
-    "service's shipped tour. Optional parts: a list of the parts to return (all by default).")
+    "Free, no wallet, no token: how to write a valid strategy file and call the paid tools, the markets, the "
+    "indicator catalogue and how research works, from the service's shipped tour. Without parts: the "
+    "essentials (a minimal valid template per contract type, the market codes, the indicator names) and a "
+    "directory of the parts with their sizes (a few kB). Optional parts: a list among essentials, markets, "
+    "catalogue, schema, showcase, each returned whole. The catalogue is large: read an indicator's configs "
+    "with quanta_research_call(\"tour\", {\"indicators\": [\"Supertrend\"]}).")
 STATUS_DESCRIPTION = (
     "The user's x402 wallet settings: the limits, what this session and the last 24 h committed, the allowed "
     "networks and where the receipts are. Never the key.")
@@ -124,10 +136,21 @@ def partner_doc_url(env: Mapping[str, str]) -> Optional[str]:
     raw = (value or "").strip()
     if not raw:
         return None
+    if plain_https(raw) is None:
+        raise ConfigError(f"{name} must be a plain https:// URL")
+    return raw
+
+
+def plain_https(raw: Any) -> Optional[str]:
+    """``raw`` when it is a plain ``https://`` URL (no credentials, no
+    whitespace), else ``None``. Used for the user's setting and for the
+    partner link the service's ``start`` offers (#3423 §7)."""
+    if not isinstance(raw, str) or not raw or len(raw) > 2048:
+        return None
     parts = urlsplit(raw)
     if parts.scheme != "https" or not parts.hostname or parts.username or parts.password \
             or any(c.isspace() for c in raw):
-        raise ConfigError(f"{name} must be a plain https:// URL")
+        return None
     return raw
 
 
@@ -338,12 +361,15 @@ class ResearchDoor:
                 return {**(out if isinstance(out, dict) else {"result": out}), "status": first.status_code}
             return await self._paid_request(http, "POST", path, body, tool=skill_id, first=first)
 
-    async def job(self, job_id: str) -> dict:
+    async def job(self, job_id: str, part: Optional[str] = None, offset: Optional[int] = None,
+                  limit: Optional[int] = None) -> dict:
         if not isinstance(job_id, str) or not _JOB_RE.fullmatch(job_id):
             return {"error": "invalid_job", "message": "Not a research job id."}
+        # #3423: the trade list is paged by the service (part=trades&offset&limit).
+        params = {k: v for k, v in (("part", part), ("offset", offset), ("limit", limit)) if v is not None}
         async with self._client() as http:
             try:
-                response = await http.get(self.url(f"/research/jobs/{job_id}"))
+                response = await http.get(self.url(f"/research/jobs/{job_id}"), params=params or None)
             except httpx.HTTPError as exc:
                 return {"error": "research_unreachable", "message": f"The research service is unreachable "
                                                                     f"({type(exc).__name__})."}
@@ -383,14 +409,51 @@ class ResearchDoor:
             view = self.budget.view()
         except ReceiptError as exc:
             return {"error": "receipts_unreadable", "message": str(exc)}
-        networks = (["eip155:8453"] if self.budget.limits.allow_mainnet else []) + ["eip155:84532"]
-        return {**view, "networks": networks, "receipts_dir": str(self.receipts.dir),
-                "key": self.wallet.keys.where(), "research_url": self.base_url}
+        return {**view, "networks": networks_for(self.budget.limits), "receipts_dir": str(self.receipts.dir),
+                "key": self.wallet.keys.where(), "research_url": self.base_url,
+                "settings_read_from": "this MCP server's own environment (the env block of its registration)"}
 
-    def payment_choice(self) -> dict:
+    def local_wallet(self) -> dict:
+        """What this machine's wallet is, read locally (#3423 G6). ``state``:
+
+        * ``no_wallet`` — no key stored (keychain or ``RUNBOT_WALLET_KEY_FILE``);
+        * ``key_unreadable`` — a key store exists but cannot be read (``error``);
+        * ``funded`` / ``empty`` — a key, and its USDC balance read through
+          ``RUNBOT_WALLET_RPC_URL`` on the network that RPC serves;
+        * ``key_configured`` — a key, balance NOT read: ``balance_error`` says
+          why (no RPC set, or the RPC failed). Never guessed as funded.
+
+        Never the key; the address is public (it is what the user funds)."""
+        keys = self.wallet.keys
+        out: dict[str, Any] = {"key_store": keys.where(), "address": None, "network": None,
+                               "usdc_balance": None, "balance_error": None}
+        try:
+            out["address"] = self.wallet.address()
+        except NoKeyError as exc:
+            return {**out, "state": "no_wallet", "error": str(exc)}
+        except WalletError as exc:
+            return {**out, "state": "key_unreadable", "error": str(exc)}
+        rpc_url = self.wallet.rpc_url
+        if not rpc_url:
+            return {**out, "state": "key_configured",
+                    "balance_error": "RUNBOT_WALLET_RPC_URL is not set: the balance is not read (set it to a Base "
+                                     "RPC to see it here; the wallet can pay without it)"}
+        try:
+            network = rpc_network(rpc_url)
+            out["network"] = network.id
+            atomic = usdc_balance_atomic(rpc_url, network, out["address"])
+        except WalletError as exc:
+            return {**out, "state": "key_configured", "balance_error": f"the balance could not be read: {exc}"}
+        out["usdc_balance"] = usd(atomic)
+        return {**out, "state": "funded" if atomic > 0 else "empty"}
+
+    def payment_choice(self, local: Optional[dict] = None,
+                       service_partner_doc: Optional[str] = None) -> dict:
         """The two ways this user can pay, built locally from the user's own
-        settings (never from server text): x402 within the limits, or partner
-        credits. ``first_run`` is true while no payment receipt exists here."""
+        settings: x402 within the limits, or partner credits. ``first_run`` is
+        true while no payment receipt exists here. The partner link is the
+        user's ``RUNBOT_PARTNER_DOC_URL``, else the one the service's ``start``
+        offers (#3423 §7), taken only if it is a plain https:// URL."""
         try:
             first_run: Optional[bool] = not self.receipts.all()
         except ReceiptError:
@@ -408,14 +471,14 @@ class ResearchDoor:
             limits_text,
             "only the user can set or change these limits, in the plugin's settings (RUNBOT_WALLET_LIMIT_*)",
             f"network: {network}",
-            "needs a funded wallet on this machine: runbot-mcp-wallet set-key, then runbot-mcp-wallet address --full "
-            "(install runbot-mcp[wallet])",
+            _wallet_line(local),
             "a payment is settled only if the job succeeds; each one leaves a receipt file on this machine",
             "research only: no account, no trading, no live bots, no custody of funds",
         ]
-        if self.partner_doc:
+        partner_doc = self.partner_doc or plain_https(service_partner_doc)
+        if partner_doc:
             partner_text = ("Use partner credits instead of a wallet: open an account with a Runbot partner and "
-                            f"pay with its prepaid credits. How: {self.partner_doc}")
+                            f"pay with its prepaid credits. How: {partner_doc}")
         else:
             partner_text = ("Partner credits are available through a partner account (a Runbot partner's own "
                             "app); no partner link is configured in this plugin.")
@@ -428,15 +491,34 @@ class ResearchDoor:
             "options": [
                 {"id": "x402", "summary": "Pay per call in USDC with x402 from the user's own wallet on this machine.",
                  "limits": limits.view(), "key_store": self.wallet.keys.where(), "limitations": x402_limits},
-                {"id": "partner_credits", "summary": partner_text, "doc_url": self.partner_doc},
+                {"id": "partner_credits", "summary": partner_text, "doc_url": partner_doc},
             ],
             "user_message": user_message,
         }
 
     async def start(self, wallet: Optional[str] = None) -> dict:
-        """The service's free ``start``, plus the local ``payment_choice``."""
-        out = await self.call("start", {"wallet": wallet} if wallet is not None else {})
-        out["payment_choice"] = self.payment_choice()
+        """The service's free ``start``, plus the local ``payment_choice`` and
+        ``local_wallet``. The wallet state sent to the service is the caller's
+        when given, else the local reading when it is a fact (no key, or a
+        balance read on the service's own network), else nothing (the service
+        then says ``unknown``)."""
+        local = await asyncio.to_thread(self.local_wallet)
+        sent = wallet if wallet is not None else (
+            local["state"] if local["state"] in ("no_wallet", "empty", "funded") else None)
+        out = await self.call("start", {"wallet": sent} if sent is not None else {})
+        rail = out.get("payment", {}).get("rail") if isinstance(out.get("payment"), dict) else None
+        service_network = rail.get("network") if isinstance(rail, dict) else None
+        if (wallet is None and sent in ("empty", "funded") and service_network
+                and service_network != local["network"]):
+            # The balance was read on another network than the one the service charges on: not a fact about it.
+            local = {**local, "state": "key_configured",
+                     "balance_error": f"the balance was read on {local['network']} (RUNBOT_WALLET_RPC_URL) but the "
+                                      f"service charges on {service_network}: not counted"}
+            out = await self.call("start", {})
+        out["local_wallet"] = local
+        partner = out.get("partner") if isinstance(out, dict) else None
+        out["payment_choice"] = self.payment_choice(
+            local, partner.get("doc_url") if isinstance(partner, dict) else None)
         return out
 
     # -------------------------------------------------------------- tools
@@ -460,8 +542,9 @@ class ResearchDoor:
             return await door.call(skill_id, input)
 
         @server.tool(description=JOB_DESCRIPTION)
-        async def quanta_research_job(job_id: str) -> dict:
-            return await door.job(job_id)
+        async def quanta_research_job(job_id: str, part: Optional[str] = None, offset: Optional[int] = None,
+                                      limit: Optional[int] = None) -> dict:
+            return await door.job(job_id, part=part, offset=offset, limit=limit)
 
         @server.tool(description=PAY_DESCRIPTION)
         async def quanta_research_pay(job_id: str) -> dict:
@@ -470,6 +553,23 @@ class ResearchDoor:
         @server.tool(description=STATUS_DESCRIPTION)
         async def quanta_wallet_status() -> dict:
             return door.status()
+
+
+def _wallet_line(local: Optional[dict]) -> str:
+    """The x402 limitation line about this machine's wallet, from the local reading."""
+    setup = "runbot-mcp-wallet set-key, then runbot-mcp-wallet address --full to fund it"
+    if local is None:
+        return f"needs a funded wallet on this machine: {setup}"
+    state, where = local.get("state"), local.get("key_store")
+    if state == "no_wallet":
+        return f"no wallet key on this machine yet ({where}): {setup}"
+    if state == "key_unreadable":
+        return f"a wallet key store is set ({where}) but cannot be read: {local.get('error')}"
+    head = f"wallet key in {where}, address {local.get('address')}"
+    if state in ("funded", "empty"):
+        return f"{head}: {local.get('usdc_balance')} USDC on {local.get('network')}" + (
+            "" if state == "funded" else " (empty: fund it before a paid call)")
+    return f"{head}: balance not read ({local.get('balance_error')})"
 
 
 __all__ = ["ResearchDoor", "challenge_of", "usd"]

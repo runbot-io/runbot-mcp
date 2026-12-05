@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from proc_env import base_env
 
 PKG = Path(__file__).resolve().parents[1]
 #: Top-level names of the Runbot backend: none may be imported.
@@ -99,8 +100,7 @@ def test_the_installed_copy_imports_nothing_of_the_backend(installed, tmp_path):
 
 
 async def test_the_installed_copy_boots_research_only(installed, tmp_path):
-    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "PYTHONPATH": str(installed),
-           "RUNBOT_RESEARCH_URL": "https://research.example"}
+    env = base_env(HOME=tmp_path, PYTHONPATH=installed, RUNBOT_RESEARCH_URL="https://research.example")
     # The console script's own target, run from outside the checkout.
     params = StdioServerParameters(command=sys.executable,
                                    args=["-c", "import sys; from quanta_mcp.server import main; sys.exit(main())"],

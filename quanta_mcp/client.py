@@ -38,6 +38,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from quanta_mcp import __version__
+from quanta_mcp.files import readable_by_others
 from quanta_mcp.settings import setting
 
 CARD_PATH = "/.well-known/agent-card.json"
@@ -119,14 +120,15 @@ def check_base_url(url: str) -> str:
 
 
 def read_token(path: Path) -> str:
-    """The token in ``path``; refuses a file readable or writable beyond its owner."""
+    """The token in ``path``; refuses a file readable or writable beyond its owner
+    (POSIX; on Windows the mode bits carry no such fact and the ACL rules)."""
     try:
         st = os.stat(path)
     except OSError:
         raise ConfigError("RUNBOT_A2A_TOKEN_FILE does not exist or cannot be read") from None
     if not stat.S_ISREG(st.st_mode):
         raise ConfigError("RUNBOT_A2A_TOKEN_FILE is not a regular file")
-    if stat.S_IMODE(st.st_mode) & 0o077:
+    if readable_by_others(st):  # POSIX bits only: Windows reports 0o666 for any file (quanta_mcp.files)
         raise ConfigError("RUNBOT_A2A_TOKEN_FILE must be mode 600 (chmod 600 it)")
     token = path.read_text(encoding="utf-8").strip()
     if not token:

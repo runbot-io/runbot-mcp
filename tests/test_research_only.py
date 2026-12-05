@@ -18,6 +18,7 @@ from fake_door import TOKEN, FakeDoor
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp_compat import Client
+from proc_env import base_env
 from quanta_mcp.client import ConfigError
 from quanta_mcp.limits import Budget, Limits
 from quanta_mcp.receipts import ReceiptStore
@@ -99,9 +100,7 @@ def _out(res) -> dict:
 
 
 def _env(**kw) -> dict:
-    env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", "/nonexistent")}
-    env.update({k: str(v) for k, v in kw.items()})
-    return env
+    return base_env(HOME=os.environ.get("HOME", "/nonexistent"), **kw)
 
 
 # ------------------------------------------------------------------ in process
@@ -299,3 +298,123 @@ def test_receipts_dir_prefers_runbot_name_and_keeps_a_pre_1_0_dir(tmp_path):
 def test_a_bad_partner_doc_url_stops_the_start():
     p = _refused(_env(QUANTA_RESEARCH_URL="https://research.example", QUANTA_PARTNER_DOC_URL="http://x.example"))
     assert "QUANTA_PARTNER_DOC_URL" in p.stderr
+
+
+# ------------------------------------------------------- the local wallet (#3423 G6)
+
+SEPOLIA, MAINNET = "eip155:84532", "eip155:8453"
+
+
+class FakeRailResearch(FakeFreeResearch):
+    """``start`` that names its rail network, like the real service."""
+
+    def __init__(self, network: str = SEPOLIA):
+        super().__init__()
+        self.network = network
+
+    def answer(self, method, path, headers, body):
+        status, out = super().answer(method, path, headers, body)
+        if path == "/research/skills/start":
+            out["payment"] = {"state": "open", "rail": {"network": self.network}, "wallet": "echo"}
+        return status, out
+
+
+def _key_door(tmp_path, fake, rpc_url=None) -> tuple[ResearchDoor, str]:
+    from eth_account import Account
+    acct = Account.create()
+    p = tmp_path / "wallet.key"
+    p.write_text(acct.key.hex().removeprefix("0x") + "\n")
+    os.chmod(p, 0o600)
+    door = _door(tmp_path, fake)
+    door.wallet = Wallet(KeyStore(p), rpc_url=rpc_url)
+    return door, acct.address
+
+
+def _fake_rpc(monkeypatch, chain_id: int = 84532, balance: int = 20_000_000, fail: str | None = None) -> list:
+    from quanta_mcp import wallet as wallet_mod
+    calls: list = []
+
+    def rpc(url, method, params):
+        calls.append((method, params))
+        if fail == method:
+            raise wallet_mod.WalletError(f"RUNBOT_WALLET_RPC_URL did not answer {method} (ConnectError)")
+        return hex(chain_id) if method == "eth_chainId" else hex(balance)
+
+    monkeypatch.setattr(wallet_mod, "_rpc", rpc)
+    return calls
+
+
+async def test_start_without_a_key_says_no_wallet(tmp_path):
+    fake = FakeRailResearch()
+    out = await _door(tmp_path, fake).start()
+    assert out["echo"] == {"wallet": "no_wallet"}
+    assert out["local_wallet"]["state"] == "no_wallet" and out["local_wallet"]["address"] is None
+    assert "no wallet key on this machine yet" in out["payment_choice"]["options"][0]["limitations"][3]
+
+
+async def test_start_with_a_key_and_no_rpc_does_not_guess_the_balance(tmp_path):
+    fake = FakeRailResearch()
+    door, address = _key_door(tmp_path, fake)
+    out = await door.start()
+    local = out["local_wallet"]
+    assert local["state"] == "key_configured" and local["address"] == address
+    assert local["usdc_balance"] is None and "RUNBOT_WALLET_RPC_URL is not set" in local["balance_error"]
+    assert out["echo"] == {}  # nothing claimed to the service: it says "unknown"
+    line = out["payment_choice"]["options"][0]["limitations"][3]
+    assert address in line and "balance not read" in line and "needs a funded wallet" not in line
+
+
+@pytest.mark.parametrize("balance,state", [(20_000_000, "funded"), (0, "empty")])
+async def test_start_reads_the_usdc_balance_through_the_rpc(tmp_path, monkeypatch, balance, state):
+    calls = _fake_rpc(monkeypatch, balance=balance)
+    fake = FakeRailResearch(SEPOLIA)
+    door, address = _key_door(tmp_path, fake, rpc_url="https://rpc.example/SECRETPATH")
+    out = await door.start()
+    local = out["local_wallet"]
+    assert local["state"] == state and local["network"] == SEPOLIA
+    assert local["usdc_balance"] == f"{balance / 1e6:.6f}"
+    assert out["echo"] == {"wallet": state}
+    [(m1, _), (m2, [call, _])] = calls
+    assert (m1, m2) == ("eth_chainId", "eth_call")
+    assert call["to"] == "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+    assert call["data"] == "0x70a08231" + address[2:].lower().rjust(64, "0")
+    assert "SECRETPATH" not in json.dumps(out)  # the RPC URL (and any key in it) never leaves
+
+
+async def test_an_rpc_failure_is_said_never_guessed(tmp_path, monkeypatch):
+    _fake_rpc(monkeypatch, fail="eth_call")
+    fake = FakeRailResearch()
+    door, _ = _key_door(tmp_path, fake, rpc_url="https://rpc.example")
+    out = await door.start()
+    local = out["local_wallet"]
+    assert local["state"] == "key_configured" and local["usdc_balance"] is None
+    assert local["balance_error"].startswith("the balance could not be read: ") and "eth_call" in local["balance_error"]
+    assert out["echo"] == {}
+
+
+async def test_a_balance_read_on_another_network_is_not_counted(tmp_path, monkeypatch):
+    _fake_rpc(monkeypatch, chain_id=8453)
+    fake = FakeRailResearch(SEPOLIA)
+    door, _ = _key_door(tmp_path, fake, rpc_url="https://rpc.example")
+    out = await door.start()
+    local = out["local_wallet"]
+    assert local["state"] == "key_configured" and MAINNET in local["balance_error"]
+    assert SEPOLIA in local["balance_error"]
+    assert out["echo"] == {}
+    assert [r[3].get("input") for r in fake.requests] == [{"wallet": "funded"}, {}]
+
+
+async def test_the_wallet_the_user_named_wins(tmp_path):
+    fake = FakeRailResearch()
+    out = await _door(tmp_path, fake).start("partner_credits")
+    assert out["echo"] == {"wallet": "partner_credits"} and out["local_wallet"]["state"] == "no_wallet"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+async def test_an_unreadable_key_is_said(tmp_path):
+    fake = FakeRailResearch()
+    door, _ = _key_door(tmp_path, fake)
+    os.chmod(door.wallet.keys.key_file, 0o644)
+    out = await door.start()
+    assert out["local_wallet"]["state"] == "key_unreadable" and "chmod 600" in out["local_wallet"]["error"]
+    assert out["echo"] == {}

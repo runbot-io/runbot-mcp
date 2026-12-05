@@ -23,8 +23,11 @@ Every ``RUNBOT_*`` name also accepts its old ``QUANTA_*`` spelling
 (:mod:`quanta_mcp.settings`).
 
 The limits are read from the plugin's environment, which only the user sets
-(the MCP registration). Setting or raising one is that user gesture: no tool
-argument and no server answer can change them.
+(the MCP registration). The ``runbot-mcp-wallet`` CLI reads the same variables
+from ITS environment (the shell): ``mainnet_allowed_from`` says which variable
+decided ``mainnet_allowed``, so a CLI and a server that disagree show why
+(#3423 M5). Setting or raising one is that user gesture: no tool argument and
+no server answer can change them.
 
 **A call above a limit produces no signature.** :meth:`Budget.check` is
 called BEFORE signing, under one lock, so two parallel calls cannot both pass
@@ -37,7 +40,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Callable, Mapping, Optional
 
@@ -122,6 +125,8 @@ class Limits:
     per_day_atomic: Optional[int] = None
     max_validity_s: Optional[int] = DEFAULT_MAX_VALIDITY_S
     allow_mainnet: bool = True
+    #: Which setting decided ``allow_mainnet`` (``VAR=value``, or the default).
+    mainnet_from: str = field(default="default (no RUNBOT_WALLET_TESTNET_ONLY set)", compare=False)
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Limits":
@@ -133,15 +138,26 @@ class Limits:
             if not text.isdigit() or int(text) <= 0:
                 raise LimitsConfigError(f"{validity_name} must be a positive number of seconds")
             max_validity = int(text)
-        testnet_only = _bool(*lookup(env, "WALLET_TESTNET_ONLY"), default=False)
+        testnet_name, testnet_raw = lookup(env, "WALLET_TESTNET_ONLY")
+        testnet_only = _bool(testnet_name, testnet_raw, default=False)
         # Pre-1.0 setting: an explicit ALLOW_MAINNET=false still means testnet only.
-        allow_flag = _bool(*lookup(env, "WALLET_ALLOW_MAINNET"), default=True)
+        allow_name, allow_raw = lookup(env, "WALLET_ALLOW_MAINNET")
+        allow_flag = _bool(allow_name, allow_raw, default=True)
+        if testnet_only:
+            mainnet_from = f"{testnet_name}=true"
+        elif not allow_flag:
+            mainnet_from = f"{allow_name}=false"
+        elif testnet_raw is not None:
+            mainnet_from = f"{testnet_name}=false"
+        else:
+            mainnet_from = "default (no RUNBOT_WALLET_TESTNET_ONLY set)"
         return cls(
             per_call_atomic=_usd_atomic(*lookup(env, "WALLET_LIMIT_PER_CALL_USD")),
             per_session_atomic=_usd_atomic(*lookup(env, "WALLET_LIMIT_PER_SESSION_USD")),
             per_day_atomic=_usd_atomic(*lookup(env, "WALLET_LIMIT_PER_DAY_USD")),
             max_validity_s=max_validity,
             allow_mainnet=allow_flag and not testnet_only,
+            mainnet_from=mainnet_from,
         )
 
     def view(self) -> dict:
@@ -149,9 +165,14 @@ class Limits:
             return None if atomic is None else usd(atomic)
         return {"per_call_usd": _v(self.per_call_atomic), "per_session_usd": _v(self.per_session_atomic),
                 "per_day_usd": _v(self.per_day_atomic), "max_validity_s": self.max_validity_s,
-                "mainnet_allowed": self.allow_mainnet,
+                "mainnet_allowed": self.allow_mainnet, "mainnet_allowed_from": self.mainnet_from,
                 "limits_set": any(x is not None for x in (self.per_call_atomic, self.per_session_atomic,
                                                           self.per_day_atomic))}
+
+
+def networks_for(limits: Limits) -> list[str]:
+    """The networks a payment may be signed on, under ``limits``."""
+    return (["eip155:8453"] if limits.allow_mainnet else []) + ["eip155:84532"]
 
 
 class Budget:
