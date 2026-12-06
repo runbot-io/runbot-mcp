@@ -103,8 +103,11 @@ JOB_DESCRIPTION = (
     "Read a research job by its job_id: its state and, once it succeeded and was settled, its result and the "
     "payment receipt (transaction). A failed job is never charged. If the result is withheld because its "
     "payment could not be settled, call quanta_research_pay(job_id). A backtest result lists every trade, paged: "
-    "the default read has the metrics, the monthly aggregate and the first trades; read the rest with "
-    "part=\"trades\", offset=next_offset (limit up to 500). A job and its result expire 24 h after it was created.")
+    "the default read has the summary (total_return_pct, max_drawdown_pct, win_rate, profit_factor, sharpe_ratio, "
+    "... the same keys as each optimisation variant's summary), the engine's scalar metrics, the monthly aggregate "
+    "and the first trades; read the rest with part=\"trades\", offset=next_offset (limit up to 500), and the "
+    "equity curve (at most 200 points) with part=\"equity\". A finished job and its result stay readable 24 h "
+    "after it finished; a job still running expires at its run deadline (5 h after it started).")
 PAY_DESCRIPTION = (
     "Pay again for a research job whose result is withheld (its first settle was refused). Signed from the "
     "user's wallet within the user's limits, like quanta_research_call.")
