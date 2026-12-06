@@ -483,7 +483,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         store = ReceiptStore(default_dir())
         if args.cmd == "status":
             limits = Limits.from_env()
-            budget = Budget(limits, store.spent_since)
+            budget = Budget(limits, store.spent_since, settled_since=store.settled_since)
             print(json.dumps({"key": keys.where(), "receipts": str(store.dir), **budget.view(),
                               "networks": networks_for(limits), "settings_read_from": SETTINGS_NOTE}, indent=2))
             return 0

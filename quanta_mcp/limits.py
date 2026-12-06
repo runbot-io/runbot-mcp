@@ -178,14 +178,25 @@ def networks_for(limits: Limits) -> list[str]:
 class Budget:
     """The three limits, checked against what this session and the last 24 h
     already committed. ``spent_since(ts)`` comes from the receipt store: every
-    authorisation that can still move funds counts at its signed amount."""
+    authorisation that can still move funds counts at its signed amount.
+
+    ``settled_since(ts)`` (optional, also from the receipt store) is what really
+    moved on-chain. :meth:`view` reports both: ``committed_*`` is what the limits
+    count (signed, refused-but-unexpired and unsettled authorisations included),
+    ``spent_*`` is settled only. Before, ``spent_*`` was the committed figure, so
+    a session whose payments were all refused or left unsettled read as spent
+    (SeimanHX test 2026-12-05: 9.44 "spent", 0 USDC moved)."""
 
     def __init__(self, limits: Limits, spent_since: Callable[[float], int], *,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time,
+                 settled_since: Optional[Callable[[float], int]] = None):
         self.limits = limits
         self._spent_since = spent_since
+        self._settled_since = settled_since
         self._clock = clock
         self.session_atomic = 0
+        #: Receipts created at or after this instant belong to this session.
+        self.started = clock()
         #: Held from the limit check until the receipt is on disk: one payment at a time.
         self.lock = asyncio.Lock()
 
@@ -215,5 +226,14 @@ class Budget:
         self.session_atomic = max(0, self.session_atomic - amount_atomic)
 
     def view(self) -> dict:
-        return {**self.limits.view(), "spent_session_usd": usd(self.session_atomic),
-                "spent_last_24h_usd": usd(self._spent_since(self._clock() - DAY_S))}
+        day_ago = self._clock() - DAY_S
+        out = {**self.limits.view(),
+               "committed_session_usd": usd(self.session_atomic),
+               "committed_last_24h_usd": usd(self._spent_since(day_ago))}
+        if self._settled_since is not None:
+            out["spent_session_usd"] = usd(self._settled_since(self.started))
+            out["spent_last_24h_usd"] = usd(self._settled_since(day_ago))
+        out["amounts_note"] = ("spent = settled on-chain (read from this machine's receipts once a job is read); "
+                               "committed = every signed authorisation, refused or unsettled ones included until "
+                               "they expire: what the limits count")
+        return out

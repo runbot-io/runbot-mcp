@@ -24,7 +24,7 @@ import quanta_mcp
 def test_the_version_is_1_0_0():
     from quanta_mcp.client import USER_AGENT
 
-    assert quanta_mcp.__version__ == "1.0.0" and USER_AGENT == "runbot-mcp/1.0.0"
+    assert quanta_mcp.__version__ == "1.0.2" and USER_AGENT == "runbot-mcp/1.0.2"
 
 
 @pytest.mark.asyncio

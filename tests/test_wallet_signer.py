@@ -569,8 +569,8 @@ def test_a_malformed_stored_settle_amount_counts_the_signed_amount_and_never_rai
     ("202-no-job", "send_unknown"),
     ("400", "refused"),
 ])
-async def test_an_answer_that_says_nothing_about_the_authorisation_stays_counted(tmp_path, key_file, response,
-                                                                                    state):
+async def test_an_answer_that_says_nothing_about_the_authorisation_counts_until_expiry(tmp_path, key_file, response,
+                                                                                     state):
     import httpx
     clock = Clock()
     fake = FakeResearch()
@@ -585,7 +585,8 @@ async def test_an_answer_that_says_nothing_about_the_authorisation_stays_counted
     assert receipt["state"] == state and out["receipt"]["state"] == state
     assert door.receipts.spent_since(0) == 250_000
     clock.t = receipt["valid_before"] + 1
-    assert door.receipts.spent_since(0) == (250_000 if state == "send_unknown" else 0)
+    # #3423 lot 4A: past valid_before the authorisation can move nothing: send_unknown is released too.
+    assert door.receipts.spent_since(0) == 0
 
 
 async def test_an_unexpected_signing_error_is_not_sent_and_hides_its_text(tmp_path, key_file, caplog):

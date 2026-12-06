@@ -17,7 +17,8 @@ that counts against the daily limit. It is then updated as the job goes:
 ==================  =========================================================
 ``signed``          signed and being sent
 ``not_sent``        signed in memory only, discarded before sending
-``send_unknown``    sending failed: the service may or may not hold it
+``send_unknown``    sending failed twice (the same payment resent once): the
+                    service may or may not hold it
 ``refused``         the service refused the payment (nothing settled)
 ``authorised``      accepted: the job runs; settled only if it succeeds
 ``settled``         the service settled it: ``transaction`` and
@@ -35,10 +36,19 @@ Fields: ``receipt_id``, ``job_id``, ``tool``, ``resource``, ``scheme``,
 
 **What counts against the daily limit** (:meth:`ReceiptStore.spent_since`):
 a settled receipt counts its settled amount; ``not_sent`` counts nothing;
-``refused`` and ``not_charged`` count nothing once their authorisation has
-expired; everything else counts the signed amount (the authorisation can
-still move funds until ``valid_before``). An unreadable receipt file makes the
-count fail: the plugin then refuses to sign rather than guess.
+``refused``, ``not_charged`` and ``send_unknown`` count nothing once their
+authorisation has expired; everything else counts the signed amount (the
+authorisation can still move funds until ``valid_before``). An unreadable
+receipt file makes the count fail: the plugin then refuses to sign rather than
+guess.
+
+``send_unknown`` is released at expiry (#3423 lot 4A). Before, it counted for
+the whole rolling 24 h, so one network cut blocked the user's own budget long
+after the authorisation could move anything. Accepted residual: if the service
+did receive it, ran the job and settled it before ``valid_before`` while both
+sends lost their answer, that amount stops counting at expiry. The plugin
+resends the same payment once and the service answers that resend with the
+job, so this takes two lost answers in a row. The receipt file is kept.
 """
 
 from __future__ import annotations
@@ -60,7 +70,7 @@ from quanta_mcp.settings import setting
 STATES = frozenset({"signed", "not_sent", "send_unknown", "refused", "authorised", "settled", "unconfirmed",
                     "payment_required", "not_charged"})
 #: States whose authorisation, once expired, is known to have moved nothing.
-_EXPIRED_FREE = frozenset({"refused", "not_charged"})
+_EXPIRED_FREE = frozenset({"refused", "not_charged", "send_unknown"})
 #: The only fields a receipt carries.
 FIELDS = ("receipt_id", "job_id", "tool", "resource", "scheme", "network", "asset", "pay_to",
           "amount_signed_atomic", "amount_signed_usd", "amount_settled_atomic", "transaction", "strategy_hash",
@@ -221,4 +231,18 @@ class ReceiptStore:
             created = datetime.fromisoformat(receipt["created_at"].replace("Z", "+00:00")).timestamp()
             if created >= since_ts:
                 total += self.counted_atomic(receipt, now)
+        return total
+
+    def settled_since(self, since_ts: float) -> int:
+        """Atomic units actually SETTLED (moved on-chain) by receipts created at
+        or after ``since_ts``: only ``settled`` receipts, at their trusted settled
+        amount. What the user reads as "spent"; the limits keep counting
+        :meth:`spent_since` (an unsettled authorisation can still move funds)."""
+        total = 0
+        for receipt in self.all():
+            if receipt["state"] != "settled":
+                continue
+            created = datetime.fromisoformat(receipt["created_at"].replace("Z", "+00:00")).timestamp()
+            if created >= since_ts:
+                total += self.counted_atomic(receipt, 0.0)
         return total

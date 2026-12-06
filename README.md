@@ -177,7 +177,13 @@ its transaction), `quanta_research_pay(job_id)` (pay again for a withheld result
 **How a paid call goes.** The first call answers *402* with the exact price, how
 long it is valid and the expected duration. The plugin checks your settings, signs
 once, and sends the call again. When the job succeeds the payment is settled and the
-result released. If the service is busy it says so **before** you sign anything.
+result released. If the service is busy it says so **before** you sign anything,
+and so it does for a strategy the engine would refuse or an indicator reading a
+market `markets.read` does not list: nothing is signed or charged.
+
+**Going live.** The research service never trades. A deploy or live request answers
+`live_trading_at_partner` with the partner's link and the steps: the strategy file
+you validated here is the file the partner's app imports.
 
 ## Receipts and your files
 
