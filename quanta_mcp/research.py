@@ -106,7 +106,12 @@ JOB_DESCRIPTION = (
     "the default read has the summary (total_return_pct, max_drawdown_pct, win_rate, profit_factor, sharpe_ratio, "
     "... the same keys as each optimisation variant's summary), the engine's scalar metrics, the monthly aggregate "
     "and the first trades; read the rest with part=\"trades\", offset=next_offset (limit up to 500), and the "
-    "equity curve (at most 200 points) with part=\"equity\". A finished job and its result stay readable 24 h "
+    "equity curve (at most 200 points) with part=\"equity\". The summary is measured over window.ran "
+    "(summary_covers: one day past the billed end). A position still open at the end is the last trade with "
+    "status \"open\" and no exit or pnl; win_rate, profit_factor and total_trades count closed trades only. "
+    "summary.runbot_score is the 0-100 score, metrics.runbotScoreTotalPerf the engine's dollar result; "
+    "metrics.nbAlerts counts orders, not trades. A failed job may carry engine_reason, the engine's own "
+    "reason. A finished job and its result stay readable 24 h "
     "after it finished; a job still running expires at its run deadline (5 h after it started).")
 PAY_DESCRIPTION = (
     "Pay again for a research job whose result is withheld (its first settle was refused). Signed from the "

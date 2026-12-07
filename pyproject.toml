@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "runbot-mcp"
-version = "1.0.3"
+version = "1.0.4"
 description = "The official Runbot MCP server: trading-strategy research paid per call in x402 USDC on Base, no account, files and receipts on your machine."
 readme = "README.md"
 requires-python = ">=3.10"
