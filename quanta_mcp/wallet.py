@@ -434,6 +434,19 @@ SETTINGS_NOTE = ("this shell's environment. The MCP server reads the same RUNBOT
                  "too, or ask quanta_wallet_status, to see what the server applies.")
 
 
+def backup_line(keys: KeyStore) -> str:
+    """#3472 row 5: after ``set-key --generate``, where the new key lives and
+    how to back it up. Never the key itself: the user reads it from their own
+    keychain app or key file (there is no export command)."""
+    if keys.key_file is not None:
+        how = f"it lives only in the file {keys.key_file}: copy that file somewhere safe and offline"
+    else:
+        how = (f"it lives only in your OS keychain (service {KEYRING_SERVICE}, account {KEYRING_USER}; this "
+               "command has no export): open it with your keychain app (macOS Keychain Access, Windows Credential "
+               "Manager, Seahorse on Linux) and keep a copy somewhere safe and offline")
+    return f"BACK UP THIS KEY NOW: {how}. Losing the key loses the funds sent to this address."
+
+
 def _short(address: str) -> str:
     # ASCII only: a Windows console (cp1252) shows an ellipsis character as garbage (#3423 M4).
     return address[:6] + "..." + address[-4:]
@@ -475,6 +488,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             keys.store(key)
             del key
             print(f"stored in {keys.where()}; address {_short(Wallet(keys).address())}")
+            if args.generate:
+                print(backup_line(keys))
             return 0
         if args.cmd == "address":
             address = Wallet(keys).address()
@@ -491,9 +506,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         if not receipts:
             print(f"no receipts yet in {store.dir} (a receipt is written for each paid call)")
             return 0
+        from quanta_mcp.research import explorer_url
         for r in receipts:
-            print(json.dumps({k: r.get(k) for k in ("created_at", "tool", "job_id", "state", "amount_signed_usd",
-                                                    "amount_settled_atomic", "transaction", "network")}))
+            line = {k: r.get(k) for k in ("created_at", "tool", "job_id", "state", "amount_signed_usd",
+                                          "amount_settled_atomic", "transaction", "network")}
+            url = explorer_url(r.get("network"), r.get("transaction"))
+            if url:
+                line["explorer_url"] = url
+            print(json.dumps(line))
         return 0
     except (WalletError, LimitsConfigError, ReceiptError) as exc:
         print(f"runbot-mcp-wallet: {exc}", file=sys.stderr)

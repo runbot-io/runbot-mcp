@@ -46,15 +46,22 @@ record of payments.
 ## Install
 
 You need Python 3.10 or later and an MCP client. Run it without installing, with
-[uv](https://docs.astral.sh/uv/):
+[uv](https://docs.astral.sh/uv/), from PyPI:
 
 ```bash
-uvx --from git+https://github.com/runbot-io/runbot-mcp runbot-mcp
+uvx runbot-mcp
 ```
 
 or install it once with [pipx](https://pipx.pypa.io):
 
 ```bash
+pipx install runbot-mcp
+```
+
+Fallback, straight from the source repository (the same code, without PyPI):
+
+```bash
+uvx --from git+https://github.com/runbot-io/runbot-mcp runbot-mcp
 pipx install git+https://github.com/runbot-io/runbot-mcp
 ```
 
@@ -68,18 +75,24 @@ Claude Code:
 
 ```bash
 claude mcp add runbot -e RUNBOT_RESEARCH_URL=https://mcp.runbot.io \
-    -- uvx --from git+https://github.com/runbot-io/runbot-mcp runbot-mcp
+    -e RUNBOT_WALLET_RPC_URL=https://mainnet.base.org \
+    -- uvx runbot-mcp
 ```
 
 Codex:
 
 ```bash
 codex mcp add runbot --env RUNBOT_RESEARCH_URL=https://mcp.runbot.io \
-    -- uvx --from git+https://github.com/runbot-io/runbot-mcp runbot-mcp
+    --env RUNBOT_WALLET_RPC_URL=https://mainnet.base.org \
+    -- uvx runbot-mcp
 ```
 
-With pipx, replace everything after `--` by `runbot-mcp`. Configuration is by
-environment only: no tool argument and no server answer can change it.
+`RUNBOT_WALLET_RPC_URL` is a public Base RPC: it lets `quanta_start` show your
+wallet's USDC balance (any Base RPC works; the plugin can pay without it). With
+pipx, replace everything after `--` by `runbot-mcp`; with the git fallback, by
+`uvx --from git+https://github.com/runbot-io/runbot-mcp runbot-mcp`.
+Configuration is by environment only: no tool argument and no server answer can
+change it.
 
 ## First run: choosing how to pay
 
@@ -93,10 +106,16 @@ the service's price list and asks how you want to pay. It never chooses for you.
    runbot-mcp-wallet set-key --generate   # or: set-key (hidden prompt) to import one
    runbot-mcp-wallet address --full
    ```
-   (Through uvx: `uvx --from git+https://github.com/runbot-io/runbot-mcp runbot-mcp-wallet …`.)
+   (Through uvx: `uvx --from runbot-mcp runbot-mcp-wallet …`.)
    Use a wallet dedicated to this, holding only what you intend to spend.
-2. Send USDC on Base to that address. Fixed-price calls need no ETH: the payment is
-   a signed USDC authorisation.
+   **Back up the key** `set-key --generate` created: it lives only in your OS
+   keychain (service `runbot-mcp`, account `x402-wallet`; Keychain Access on macOS,
+   Credential Manager on Windows, Seahorse on a Linux desktop) or in your
+   `RUNBOT_WALLET_KEY_FILE`. Losing it loses the funds on its address. The command
+   never prints the key.
+2. Send **USDC on Base only** (contract `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`)
+   to that address. **No ETH needed**: the payment is a signed USDC authorisation.
+   `quanta_start` repeats this, with your address, in `local_wallet.fund_with`.
 3. Optionally set your own spending limits (below).
 
 Your key never leaves your machine. Only a signed payment authorisation for one call
@@ -126,7 +145,7 @@ enforced on your machine, and a call above it is refused with nothing signed.
 | `RUNBOT_WALLET_MAX_VALIDITY_S` | the service's `maxTimeoutSeconds` | the longest an authorisation may stay valid |
 | `RUNBOT_WALLET_TESTNET_ONLY` | `false` | `true` refuses Base mainnet (real USDC) |
 | `RUNBOT_WALLET_KEY_FILE` | — (OS keychain) | an explicit key file (mode 600; on Windows its folder's access rights apply) on a machine with no keychain |
-| `RUNBOT_WALLET_RECEIPTS_DIR` | `~/.local/share/runbot-mcp/receipts` | where receipts are written |
+| `RUNBOT_WALLET_RECEIPTS_DIR` | `$XDG_DATA_HOME/runbot-mcp/receipts`, else `~/.local/share/runbot-mcp/receipts` (the same on Linux, macOS and Windows) | where receipts are written |
 | `RUNBOT_WALLET_RPC_URL` | — | optional Base RPC: lets an `upto` payment carry a gas-sponsored USDC permit, and lets `quanta_start` show your USDC balance |
 
 The plugin pays on the network the service's payment request names: **Base
@@ -168,10 +187,12 @@ and through `quanta_research_call`: `strategy.validate`, `markets.read`.
 
 **Paid per call:** through `quanta_research_call(skill_id, input)` —
 `backtest.run`, `backtest.what_if`, `optimize.run`, `expert.ask`. Prices come from
-the service (`quanta_start`), never from this page.
+the service (`quanta_start`), never from this page. A service that has not opened
+`expert.ask` yet says so ("expert.ask is not open yet on this service") before
+anything is quoted or signed.
 
 Around them: `quanta_research_job(job_id)` (a job's state, result and, once settled,
-its transaction), `quanta_research_pay(job_id)` (pay again for a withheld result),
+its transaction and `explorer_url`), `quanta_research_pay(job_id)` (pay again for a withheld result),
 `quanta_wallet_status()` (your settings and what was spent; never the key).
 
 **How a paid call goes.** The first call answers *402* with the exact price, how
@@ -192,7 +213,14 @@ you validated here is the file the partner's app imports.
   your settings and what you spent.
 - Results stay on the service for **24 hours** only. Ask your assistant to save each
   strategy file and each result in your project folder.
-- To check a payment, look up its transaction on a Base block explorer.
+- Where they are: `RUNBOT_WALLET_RECEIPTS_DIR` if you set it, else
+  `$XDG_DATA_HOME/runbot-mcp/receipts`, else `~/.local/share/runbot-mcp/receipts` in
+  your home folder — the same path on every system: `/Users/<you>/.local/share/runbot-mcp/receipts`
+  on macOS (not `~/Library`), `C:\Users\<you>\.local\share\runbot-mcp\receipts` on
+  Windows. `runbot-mcp-wallet status` prints the one in use.
+- To check a payment, open its `explorer_url` (on the settled job answer, its
+  receipt and `runbot-mcp-wallet receipts`): basescan.org for Base,
+  sepolia.basescan.org for Base Sepolia.
 
 ## Optional: partner account mode
 
@@ -220,9 +248,9 @@ python3 -m venv .venv && .venv/bin/pip install -c constraints.txt -e '.[test]'
 ```
 
 The suite runs on both MCP SDK majors (`mcp` 1.x and 2.x). See
-[CONTRIBUTING.md](CONTRIBUTING.md).
+[CONTRIBUTING.md](https://github.com/runbot-io/runbot-mcp/blob/main/CONTRIBUTING.md).
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE). The license does
+Apache License 2.0 — see [LICENSE](https://github.com/runbot-io/runbot-mcp/blob/main/LICENSE) and [NOTICE](https://github.com/runbot-io/runbot-mcp/blob/main/NOTICE). The license does
 not grant permission to use the Runbot name or logo.

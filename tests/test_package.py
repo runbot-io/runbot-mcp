@@ -68,7 +68,7 @@ def test_the_wheel_carries_every_module_and_no_test(wheel):
 
 def test_the_wheel_metadata_and_entry_points(wheel):
     meta = Parser().parsestr(_dist_file(wheel, "METADATA"))
-    assert meta["Name"] == "runbot-mcp" and meta["Version"] == "1.0.4"
+    assert meta["Name"] == "runbot-mcp" and meta["Version"] == "1.0.5"
     assert "Apache-2.0" in (meta.get("License") or meta.get("License-Expression") or "")
     urls = meta.get_all("Project-URL") or []
     assert "Homepage, https://github.com/runbot-io/runbot-mcp" in urls

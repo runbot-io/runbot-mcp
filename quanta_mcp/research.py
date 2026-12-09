@@ -66,6 +66,8 @@ from quanta_mcp.limits import ATOMIC_PER_USD, Budget, LimitExceeded, Limits, net
 from quanta_mcp.receipts import ReceiptError, ReceiptStore, default_dir, settled_amount
 from quanta_mcp.settings import lookup, setting
 from quanta_mcp.wallet import (
+    BASE_MAINNET,
+    BASE_SEPOLIA,
     KeyStore,
     NoKeyError,
     PaymentRefused,
@@ -77,6 +79,8 @@ from quanta_mcp.wallet import (
 )
 
 _SKILL_RE = re.compile(r"^[a-z][a-z0-9_.]{0,63}$")
+#: rj_ + 43 url-safe characters (the service's jobs.new_job_id).
+JOB_ID_CHARS = 46
 _JOB_RE = re.compile(r"^rj_[A-Za-z0-9_-]{43}$")
 _PATH_RE = re.compile(r"^/research/(skills/[a-z][a-z0-9_.]{0,63}|jobs/rj_[A-Za-z0-9_-]{43}(/pay)?)$")
 PAYMENT_HEADER = "X-PAYMENT"
@@ -88,6 +92,34 @@ _UNSUCCESSFUL = frozenset({"failed", "cancelled", "expired"})
 logger = logging.getLogger(__name__)
 _RECEIPT_PUBLIC = ("receipt_id", "state", "scheme", "network", "amount_signed_usd", "amount_settled_atomic",
                    "transaction", "job_id", "created_at")
+#: #3472 row 9: the block explorer of each network the plugin pays on.
+_EXPLORERS = {BASE_MAINNET.id: "https://basescan.org/tx/", BASE_SEPOLIA.id: "https://sepolia.basescan.org/tx/"}
+_TX_RE = re.compile(r"^0x[0-9a-fA-F]{64}$")
+#: The service's code when expert.ask is not open on it (backend services/research/expert.py).
+EXPERT_NOT_WIRED = "research_expert_not_wired"
+EXPERT_NOT_WIRED_TEXT = "expert.ask is not open yet on this service. Nothing was quoted, signed or charged."
+
+
+def explorer_url(network: Any, transaction: Any) -> Optional[str]:
+    """The block-explorer page of a settled payment's transaction (#3472 row 9):
+    basescan on Base mainnet, sepolia.basescan on Base Sepolia. ``None`` when
+    there is no transaction, it is not a tx hash, or the network is not one
+    this plugin pays on (never a guessed link)."""
+    base = _EXPLORERS.get(network) if isinstance(network, str) else None
+    if base is None or not isinstance(transaction, str) or not _TX_RE.fullmatch(transaction):
+        return None
+    return base + transaction
+
+
+def funding_line(allow_mainnet: bool, address: Optional[str]) -> str:
+    """#3472 row 6: what to send to the wallet, and where. Only USDC, never ETH:
+    a payment is a signed USDC authorisation, the gas is not the user's."""
+    if allow_mainnet:
+        what = f"USDC on Base only (contract {BASE_MAINNET.asset}), no ETH needed"
+    else:
+        what = (f"test USDC on Base Sepolia only (contract {BASE_SEPOLIA.asset}), no ETH needed "
+                "(mainnet is off: RUNBOT_WALLET_TESTNET_ONLY)")
+    return f"{what}; send it to {address}" if address else f"{what}; create the key first (runbot-mcp-wallet set-key)"
 
 CALL_DESCRIPTION = (
     "Run one Runbot research skill (GET the list from the service's /research/skills). A paid skill is "
@@ -101,8 +133,9 @@ CALL_DESCRIPTION = (
     "otherwise the receipt says send_unknown. Each payment leaves a receipt file on the user's machine.")
 JOB_DESCRIPTION = (
     "Read a research job by its job_id: its state and, once it succeeded and was settled, its result and the "
-    "payment receipt (transaction). A failed job is never charged. If the result is withheld because its "
-    "payment could not be settled, call quanta_research_pay(job_id). A backtest result lists every trade, paged: "
+    "payment receipt (transaction, and explorer_url: its block-explorer page). The job_id alone reads a paid "
+    "result (no wallet, no account): keep it private. A failed job is never charged. "
+    "If the result is withheld because its payment could not be settled, call quanta_research_pay(job_id). A backtest result lists every trade, paged: "
     "the default read has the summary (total_return_pct, max_drawdown_pct, win_rate, profit_factor, sharpe_ratio, "
     "... the same keys as each optimisation variant's summary), the engine's scalar metrics, the monthly aggregate "
     "and the first trades; read the rest with part=\"trades\", offset=next_offset (limit up to 500), and the "
@@ -122,7 +155,8 @@ START_DESCRIPTION = (
     "can pay (x402 from their own wallet within their limits, or partner credits through a partner account). "
     "On a first run (payment_choice.first_run true) show payment_choice.user_message to the user and let "
     "them choose before any paid call. 'local_wallet' is what this machine has: the key (keychain or file) "
-    "and, when RUNBOT_WALLET_RPC_URL is set, its USDC balance; an unread balance is said, never guessed. "
+    "and, when RUNBOT_WALLET_RPC_URL is set, its USDC balance; an unread balance is said, never guessed; "
+    "'fund_with' says what to send to the address (USDC on Base only, no ETH needed). "
     "Optional wallet: \"no_wallet\" | \"empty\" | \"funded\" | \"partner_credits\" as the user told you "
     "(it wins over the local reading).")
 TOUR_DESCRIPTION = (
@@ -141,7 +175,10 @@ STATUS_DESCRIPTION = (
 CALL_DESCRIPTION += (
     " Skills: markets.read and strategy.validate (free), backtest.run, backtest.what_if, optimize.run (paid). A "
     "paid call whose strategy the engine would refuse, or whose indicator market is not a markets.read code, is "
-    "refused before anything is signed (invalid_strategy, unknown_indicator_market). Research never trades live: "
+    "refused before anything is signed (invalid_strategy, unknown_indicator_market, "
+    "contract_feed_indicator_market; strategy.validate names the same). optimize.run needs duration_secs (120 to "
+    "3600, the search bought) and takes speed \"1\", \"2\" or \"4\" (faster, at a premium): its inputs are in "
+    "the tour's essentials.paid_tools.optimize_run. Research never trades live: "
     "a deploy or live request answers live_trading_at_partner with the partner's link and the steps to import the "
     "validated strategy file there.")
 
@@ -216,6 +253,15 @@ def _body(response: httpx.Response) -> Any:
     except ValueError:
         return {"code": "not_json", "message": "The research service answered something that is not JSON."}
 
+
+
+def _bad_job_id(job_id: object) -> str:
+    """Why ``job_id`` is not one (#3423 retest 5c minor: a truncated id copied
+    from a summary read as plain "not an id")."""
+    if isinstance(job_id, str) and job_id.startswith("rj_") and len(job_id.rstrip(".\u2026")) < JOB_ID_CHARS:
+        return (f"Not a research job id: it looks truncated (an id is {JOB_ID_CHARS} characters, rj_ and 43 more). "
+                "Use the full job_id from the answer or the receipt.")
+    return "Not a research job id."
 
 class ResearchDoor:
     def __init__(self, base_url: str, wallet: Wallet, budget: Budget, receipts: ReceiptStore, *,
@@ -368,7 +414,11 @@ class ResearchDoor:
         return {**out, "status": response.status_code, "receipt": self._public(receipt)}
 
     def _public(self, receipt: dict) -> dict:
-        return {k: receipt.get(k) for k in _RECEIPT_PUBLIC}
+        out = {k: receipt.get(k) for k in _RECEIPT_PUBLIC}
+        url = explorer_url(receipt.get("network"), receipt.get("transaction"))
+        if url:
+            out["explorer_url"] = url
+        return out
 
     def _apply_job_view(self, receipt: dict, view: dict) -> None:
         payment = view.get("payment") if isinstance(view.get("payment"), dict) else {}
@@ -407,6 +457,8 @@ class ResearchDoor:
             if first.status_code != 402:
                 out = _body(first)
                 out = {**(out if isinstance(out, dict) else {"result": out}), "status": first.status_code}
+                if out.get("code") == EXPERT_NOT_WIRED:
+                    out["message"] = EXPERT_NOT_WIRED_TEXT
                 if quote_only:
                     out["quote_only"] = True
                     out["signed"] = False
@@ -457,7 +509,7 @@ class ResearchDoor:
     async def job(self, job_id: str, part: Optional[str] = None, offset: Optional[int] = None,
                   limit: Optional[int] = None) -> dict:
         if not isinstance(job_id, str) or not _JOB_RE.fullmatch(job_id):
-            return {"error": "invalid_job", "message": "Not a research job id."}
+            return {"error": "invalid_job", "message": _bad_job_id(job_id)}
         # #3423: the trade list is paged by the service (part=trades&offset&limit).
         params = {k: v for k, v in (("part", part), ("offset", offset), ("limit", limit)) if v is not None}
         async with self._client() as http:
@@ -476,6 +528,8 @@ class ResearchDoor:
             elif response.status_code == 200:
                 self._apply_job_view(latest, out)
             out["receipt"] = self._public(latest)
+            if out["receipt"].get("explorer_url"):
+                out["explorer_url"] = out["receipt"]["explorer_url"]
         out.pop("x402", None)
         if response.status_code == 402:
             out["next_step"] = "The result is withheld until paid: call quanta_research_pay with this job_id."
@@ -483,7 +537,7 @@ class ResearchDoor:
 
     async def pay(self, job_id: str) -> dict:
         if not isinstance(job_id, str) or not _JOB_RE.fullmatch(job_id):
-            return {"error": "invalid_job", "message": "Not a research job id."}
+            return {"error": "invalid_job", "message": _bad_job_id(job_id)}
         path = f"/research/jobs/{job_id}/pay"
         tool = next((r["tool"] for r in self.receipts.for_job(job_id)), "research.pay")
         async with self._client() as http:
@@ -518,14 +572,17 @@ class ResearchDoor:
 
         Never the key; the address is public (it is what the user funds)."""
         keys = self.wallet.keys
+        allow_mainnet = self.budget.limits.allow_mainnet
         out: dict[str, Any] = {"key_store": keys.where(), "address": None, "network": None,
-                               "usdc_balance": None, "balance_error": None}
+                               "usdc_balance": None, "balance_error": None,
+                               "fund_with": funding_line(allow_mainnet, None)}
         try:
             out["address"] = self.wallet.address()
         except NoKeyError as exc:
             return {**out, "state": "no_wallet", "error": str(exc)}
         except WalletError as exc:
             return {**out, "state": "key_unreadable", "error": str(exc)}
+        out["fund_with"] = funding_line(allow_mainnet, out["address"])
         rpc_url = self.wallet.rpc_url
         if not rpc_url:
             return {**out, "state": "key_configured",

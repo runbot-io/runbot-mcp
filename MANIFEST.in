@@ -1,0 +1,4 @@
+# The sdist carries what a contributor needs to run the suite from it.
+include README.md CHANGELOG.md CONTRIBUTING.md LICENSE NOTICE constraints.txt
+graft tests
+global-exclude __pycache__ *.py[cod]

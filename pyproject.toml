@@ -1,24 +1,32 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "runbot-mcp"
-version = "1.0.4"
+version = "1.0.5"
 description = "The official Runbot MCP server: trading-strategy research paid per call in x402 USDC on Base, no account, files and receipts on your machine."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "Apache-2.0" }
+# PEP 639 SPDX expression (setuptools>=77); the license files ship in the sdist and the wheel.
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Runbot", email = "contact@runbot.io" }]
 # Installable on its own (it never imports the Runbot backend). The import
 # package stays ``quanta_mcp``: Runbot's hosted MCP endpoint imports it in
 # process, and renaming it buys a user nothing (users run the console scripts).
 keywords = ["mcp", "x402", "trading", "research", "backtest"]
 classifiers = [
+    "Development Status :: 5 - Production/Stable",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Operating System :: OS Independent",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: Apache Software License",
+    "Topic :: Office/Business :: Financial :: Investment",
 ]
 dependencies = [
     # 2.x for the stdio door; 1.x is what the backend lock carries (the hosted
@@ -38,13 +46,14 @@ dependencies = [
 [project.urls]
 Homepage = "https://github.com/runbot-io/runbot-mcp"
 Issues = "https://github.com/runbot-io/runbot-mcp/issues"
+Changelog = "https://github.com/runbot-io/runbot-mcp/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 # Kept so `runbot-mcp[wallet]` (the pre-1.0 spelling) still resolves: the signer
 # is a default dependency since 1.0.0.
 wallet = ["x402[evm]==2.15.0", "keyring>=25,<26"]
 # setuptools: tests/test_package.py builds the wheel offline (--no-build-isolation).
-test = ["pytest", "pytest-asyncio", "x402[evm]==2.15.0", "keyring>=25,<26", "setuptools>=70.1"]
+test = ["pytest", "pytest-asyncio", "x402[evm]==2.15.0", "keyring>=25,<26", "setuptools>=77"]
 
 [project.scripts]
 runbot-mcp = "quanta_mcp.server:main"
