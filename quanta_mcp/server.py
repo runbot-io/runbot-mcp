@@ -61,9 +61,11 @@ except ImportError:  # mcp 1.x (the backend's lock: the hosted endpoint, P4-C) â
     from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[no-redef]
     SDK_MAJOR = 1
 
+from quanta_mcp import legal
 from quanta_mcp.client import A2AClient, ConfigError, DoorConfig, DoorError, TaskView, _utcnow, user_message
 
-INSTRUCTIONS = (
+#: #3389 A1: the legal notice comes first, in both modes (prepended: the rest is unchanged).
+INSTRUCTIONS = legal.INSTRUCTIONS_PREFIX + (
     "Quanta builds and edits trading strategies for the user who gave you this connection. "
     "quanta_converse runs ONE agent turn per call and spends the user's Quanta credits; it cannot "
     "deploy, launch a paid backtest or optimization, or restore a version. Pass context_id to "
@@ -674,6 +676,7 @@ def build_server(client: A2AClient, *, clock: Callable[[], datetime] = _utcnow,
     off): its tool list then matches its card. The stdio bridge cannot read the
     server's flag, so it lists them all and the door refuses by name."""
     server = MCPServer("quanta", instructions=INSTRUCTIONS)
+    legal.register(server)  # #3389 A1: the free legal notice
 
     def view(task_id: Optional[str] = None, context_id: Optional[str] = None) -> TaskView:
         return TaskView(task_id, context_id, base_url=client.base_url, clock=clock)
@@ -1059,7 +1062,7 @@ def build_server(client: A2AClient, *, clock: Callable[[], datetime] = _utcnow,
     return server
 
 
-RESEARCH_ONLY_INSTRUCTIONS = (
+RESEARCH_ONLY_INSTRUCTIONS = legal.INSTRUCTIONS_PREFIX + (
     "Runbot research, with no account and no token: this connection can explore markets and indicators and run "
     "research skills (backtests and the like), but it has NO account â€” it cannot trade, deploy a bot, hold funds "
     "or read anyone's strategies. Call quanta_start first (free): it describes the service, its prices and the "
@@ -1083,6 +1086,7 @@ def build_research_server(research: Any) -> MCPServer:
     """Research-only mode: the research tools and the free start / tour, no
     account tool, no token anywhere."""
     server = MCPServer("quanta", instructions=RESEARCH_ONLY_INSTRUCTIONS)
+    legal.register(server)  # #3389 A1: the free legal notice
     research.register(server, research_only=True)
     return server
 

@@ -43,6 +43,16 @@ account, no wallet address, no IP address, no email. A research job is kept for 
 hours so your assistant can fetch its result, then deleted. The blockchain is the
 record of payments.
 
+## Legal notice
+
+This service gives research and information, not investment advice. It never holds your funds or your keys. Whether you may use it depends on your jurisdiction: check that it is legal where you live before you use it. You can lose everything you put at risk.
+
+The full notice ships with the plugin (`quanta_mcp/legal/notice.en.md`); the
+free tool `quanta_legal`
+returns it with its version (`mcp-legal-2026-12-10-interim`), and its short form opens
+the instructions your assistant receives when it connects. This is an interim
+text: a reviewed version will replace it under a new version.
+
 ## Install
 
 You need Python 3.10 or later and an MCP client. Run it without installing, with
@@ -183,6 +193,7 @@ under your own user profile.
 your payment choice, and `local_wallet`: whether a key is set up and, with
 `RUNBOT_WALLET_RPC_URL`, its USDC balance; a balance that cannot be read is said,
 never guessed), `quanta_tour` (markets, indicator catalogue, strategy schema),
+`quanta_legal` (the legal notice and its version),
 and through `quanta_research_call`: `strategy.validate`, `markets.read`.
 
 **Paid per call:** through `quanta_research_call(skill_id, input)` —

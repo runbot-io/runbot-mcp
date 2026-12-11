@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.6
+
+- A legal notice (interim text, version `mcp-legal-2026-12-10-interim`): not investment advice, no custody of
+  your funds or keys, whether you may use the service depends on your jurisdiction (check it is legal where
+  you live), you can lose everything you put at risk. Its short form opens the connection instructions in
+  both modes and the first-run payment message of `quanta_start`; the new free tool `quanta_legal` returns
+  the full text with its version. The text ships as `quanta_mcp/legal/notice.en.md` (English only for now).
+
 ## 1.0.5
 
 - `runbot-mcp-wallet set-key --generate` tells you to back up the new key: where it lives, and that losing it

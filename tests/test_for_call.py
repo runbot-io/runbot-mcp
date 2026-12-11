@@ -106,7 +106,8 @@ async def test_every_tool_sends_through_for_call(tool):
 async def test_ctx_is_never_a_tool_argument():
     async with Client(build_server(_PerCall(FakeDoor()))) as c:
         tools = (await c.list_tools()).tools
-    assert set(CALLS) == {t.name for t in tools}
+    # quanta_legal (#3389 A1) answers locally: it never reaches the door, so it has no CALLS row.
+    assert set(CALLS) | {"quanta_legal"} == {t.name for t in tools}
     for t in tools:
         assert "ctx" not in t.input_schema.get("properties", {}), t.name
 

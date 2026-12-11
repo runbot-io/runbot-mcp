@@ -28,6 +28,8 @@ from quanta_mcp.wallet import KeyStore, Wallet
 
 RESEARCH_TOOLS = {"quanta_research_call", "quanta_research_job", "quanta_research_pay", "quanta_wallet_status"}
 FREE_TOOLS = {"quanta_start", "quanta_tour"}
+#: #3389 A1: the free legal notice, in both modes.
+LEGAL_TOOLS = {"quanta_legal"}
 ACCOUNT_TOOLS = {
     "quanta_portfolio", "quanta_converse", "quanta_confirm", "quanta_get_task", "quanta_backtest", "quanta_cancel",
     "quanta_optimize", "quanta_expedition_launch", "quanta_expedition_read", "quanta_wait_approval",
@@ -109,7 +111,7 @@ async def test_research_only_lists_research_and_free_tools_and_no_account_tool(t
     server = build_research_server(_door(tmp_path, FakeFreeResearch()))
     async with Client(server) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-    assert names == RESEARCH_TOOLS | FREE_TOOLS
+    assert names == RESEARCH_TOOLS | FREE_TOOLS | LEGAL_TOOLS
     assert not names & ACCOUNT_TOOLS
 
 
@@ -201,7 +203,7 @@ async def test_research_only_boots_over_stdio_without_any_token(tmp_path):
             _env(QUANTA_RESEARCH_URL=url, QUANTA_WALLET_RECEIPTS_DIR=tmp_path / "r"), errlog, call="quanta_start")
     finally:
         srv.shutdown()
-    assert names == RESEARCH_TOOLS | FREE_TOOLS
+    assert names == RESEARCH_TOOLS | FREE_TOOLS | LEGAL_TOOLS
     assert out["status"] == 200 and out["payment_choice"]["first_run"] is True
     assert instructions == RESEARCH_ONLY_INSTRUCTIONS
     log = errlog.read_text()
@@ -218,7 +220,7 @@ async def test_research_only_boots_with_the_runbot_names(tmp_path):
             call="quanta_start")
     finally:
         srv.shutdown()
-    assert names == RESEARCH_TOOLS | FREE_TOOLS
+    assert names == RESEARCH_TOOLS | FREE_TOOLS | LEGAL_TOOLS
     assert out["payment_choice"]["options"][1]["doc_url"] == "https://partner.example/credits"
 
 
@@ -232,7 +234,7 @@ async def test_both_configured_is_unchanged(tmp_path, token_file):
             errlog)
     finally:
         srv.shutdown()
-    assert names == ACCOUNT_TOOLS | RESEARCH_TOOLS
+    assert names == ACCOUNT_TOOLS | RESEARCH_TOOLS | LEGAL_TOOLS
     assert instructions == INSTRUCTIONS
     assert TOKEN not in errlog.read_text()
 

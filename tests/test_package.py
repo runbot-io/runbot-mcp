@@ -64,11 +64,13 @@ def test_the_wheel_carries_every_module_and_no_test(wheel):
     assert modules <= names
     assert not any(n.startswith("tests/") for n in names)
     assert any(n.endswith("LICENSE") and ".dist-info/" in n for n in names)  # Apache-2.0 ships with the wheel
+    # #3389 A1: the legal notice texts are package data, read at import.
+    assert "quanta_mcp/legal/notice.en.md" in names
 
 
 def test_the_wheel_metadata_and_entry_points(wheel):
     meta = Parser().parsestr(_dist_file(wheel, "METADATA"))
-    assert meta["Name"] == "runbot-mcp" and meta["Version"] == "1.0.5"
+    assert meta["Name"] == "runbot-mcp" and meta["Version"] == "1.0.6"
     assert "Apache-2.0" in (meta.get("License") or meta.get("License-Expression") or "")
     urls = meta.get_all("Project-URL") or []
     assert "Homepage, https://github.com/runbot-io/runbot-mcp" in urls
@@ -111,4 +113,4 @@ async def test_the_installed_copy_boots_research_only(installed, tmp_path):
                 await c.initialize()
                 names = {t.name for t in (await c.list_tools()).tools}
     assert names == {"quanta_start", "quanta_tour", "quanta_research_call", "quanta_research_job",
-                     "quanta_research_pay", "quanta_wallet_status"}
+                     "quanta_research_pay", "quanta_wallet_status", "quanta_legal"}

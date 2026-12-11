@@ -28,7 +28,7 @@ TOOLS = {"quanta_portfolio", "quanta_converse", "quanta_confirm", "quanta_get_ta
          "quanta_operations", "quanta_bots", "quanta_bot_read", "quanta_bot_readiness", "quanta_bot_trades", "quanta_strategy_clone",
          "quanta_wait", "quanta_trades_aggregate", "quanta_backtest_batch", "quanta_validate_strategy", "quanta_import_strategy",
          "quanta_bot_stop", "quanta_bot_stop_all", "quanta_revoke_grant", "quanta_bot_deploy",
-         "quanta_bot_restake"}
+         "quanta_bot_restake", "quanta_legal"}
 
 
 def _server(token_file, door):

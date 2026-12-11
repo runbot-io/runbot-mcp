@@ -62,6 +62,7 @@ import httpx
 
 from urllib.parse import urlsplit
 
+from quanta_mcp import legal
 from quanta_mcp.limits import ATOMIC_PER_USD, Budget, LimitExceeded, Limits, networks_for, usd
 from quanta_mcp.receipts import ReceiptError, ReceiptStore, default_dir, settled_amount
 from quanta_mcp.settings import lookup, setting
@@ -635,7 +636,9 @@ class ResearchDoor:
         user_message = (
             "Runbot research is free to explore (start, tour). Paid research tools can be paid two ways: "
             "(1) x402, per call in USDC from your own wallet on this machine, within your settings ("
-            + x402_limits[0] + "; " + x402_limits[2] + "); or (2) " + partner_text[0].lower() + partner_text[1:])
+            + x402_limits[0] + "; " + x402_limits[2] + "); or (2) " + partner_text[0].lower() + partner_text[1:]
+            # #3389 A1: the user reads the legal notice before choosing how to pay.
+            + " Legal notice: " + legal.notice_short("en"))
         return {
             "first_run": first_run,
             "options": [

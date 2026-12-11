@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "runbot-mcp"
-version = "1.0.5"
+version = "1.0.6"
 description = "The official Runbot MCP server: trading-strategy research paid per call in x402 USDC on Base, no account, files and receipts on your machine."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -61,6 +61,10 @@ runbot-mcp-wallet = "quanta_mcp.wallet:main"
 
 [tool.setuptools]
 packages = ["quanta_mcp"]
+
+[tool.setuptools.package-data]
+# The legal notice (#3389 A1): versioned text files, read by quanta_mcp.legal.
+quanta_mcp = ["legal/*.md"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
