@@ -2,4 +2,5 @@
 include README.md CHANGELOG.md CONTRIBUTING.md LICENSE NOTICE constraints.txt
 graft tests
 recursive-include quanta_mcp/legal *.md
+recursive-include quanta_mcp/guide *.md
 global-exclude __pycache__ *.py[cod]

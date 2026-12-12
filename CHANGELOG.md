@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.0.8
+
+- The method guide in French: `quanta_guide(section?, lang)` takes `lang="fr"` (default `"en"`; any other value
+  reads English). Same sections, same lines, translated; a French line starts "Suggestion :" (method) or
+  "Fait moteur :" (checked against the engine's constants, like the English ones). The text ships as
+  `quanta_mcp/guide/guide.fr.md`. The legal notice at its head stays the English one until a reviewed French
+  text exists.
+
+## 1.0.7
+
+- An optional method guide for agents: the new free tool `quanta_guide(section?)` returns how to build,
+  validate, bank and report a strategy, the legal notice at its head. Every line is either "Suggested:" (method)
+  or "Engine fact:" (checked against the engine's constants); it names no indicator. Sections: `build`,
+  `validate`, `report`, and `expeditions` (account mode only: a research-only server leaves it out). The text
+  ships as `quanta_mcp/guide/guide.en.md` (English only for now). One sentence of the connection instructions,
+  in both modes, points at it.
+
 ## 1.0.6
 
 - A legal notice (interim text, version `mcp-legal-2026-12-10-interim`): not investment advice, no custody of

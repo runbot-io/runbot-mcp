@@ -194,6 +194,8 @@ your payment choice, and `local_wallet`: whether a key is set up and, with
 `RUNBOT_WALLET_RPC_URL`, its USDC balance; a balance that cannot be read is said,
 never guessed), `quanta_tour` (markets, indicator catalogue, strategy schema),
 `quanta_legal` (the legal notice and its version),
+`quanta_guide` (an optional method guide: how to build, validate and report a strategy;
+`lang="fr"` for French),
 and through `quanta_research_call`: `strategy.validate`, `markets.read`.
 
 **Paid per call:** through `quanta_research_call(skill_id, input)` —

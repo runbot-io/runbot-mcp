@@ -29,7 +29,7 @@ from quanta_mcp.wallet import KeyStore, Wallet
 RESEARCH_TOOLS = {"quanta_research_call", "quanta_research_job", "quanta_research_pay", "quanta_wallet_status"}
 FREE_TOOLS = {"quanta_start", "quanta_tour"}
 #: #3389 A1: the free legal notice, in both modes.
-LEGAL_TOOLS = {"quanta_legal"}
+LEGAL_TOOLS = {"quanta_legal", "quanta_guide"}
 ACCOUNT_TOOLS = {
     "quanta_portfolio", "quanta_converse", "quanta_confirm", "quanta_get_task", "quanta_backtest", "quanta_cancel",
     "quanta_optimize", "quanta_expedition_launch", "quanta_expedition_read", "quanta_wait_approval",

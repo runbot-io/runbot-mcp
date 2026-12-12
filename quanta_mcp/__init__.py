@@ -9,4 +9,4 @@ With ``RUNBOT_RESEARCH_URL`` (pre-1.0: ``QUANTA_RESEARCH_URL``) it is also an
 x402 client of Runbot's research service; set alone, it runs research-only: no account and no token (#3281 A6).
 """
 
-__version__ = "1.0.6"
+__version__ = "1.0.8"

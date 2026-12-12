@@ -28,7 +28,7 @@ TOOLS = {"quanta_portfolio", "quanta_converse", "quanta_confirm", "quanta_get_ta
          "quanta_operations", "quanta_bots", "quanta_bot_read", "quanta_bot_readiness", "quanta_bot_trades", "quanta_strategy_clone",
          "quanta_wait", "quanta_trades_aggregate", "quanta_backtest_batch", "quanta_validate_strategy", "quanta_import_strategy",
          "quanta_bot_stop", "quanta_bot_stop_all", "quanta_revoke_grant", "quanta_bot_deploy",
-         "quanta_bot_restake", "quanta_legal"}
+         "quanta_bot_restake", "quanta_legal", "quanta_guide"}
 
 
 def _server(token_file, door):
@@ -906,3 +906,26 @@ async def test_import_returns_the_new_strategy_and_a_refusal_carries_its_named_e
     assert set(tools["quanta_import_strategy"].input_schema["properties"]) == {"document", "name"}
     for needle in ("EXACTLY", "nothing is repaired", "NOTHING is created", "content_hash", "input_required"):
         assert needle in tools["quanta_import_strategy"].description, needle
+
+
+# --------------------------------------------------------------------------- #3535 converse docs
+#: Model names never appear in a text a caller reads (tiers are labels only).
+_MODEL_NAMES = ("deepseek", "sonnet", "opus", "haiku", "claude", "gpt", "gemini")
+
+
+def test_the_converse_description_lists_read_only_uses_examples_a_no_change_phrasing_and_tiers():
+    """#3535: besides build/edit, the analysis uses; 2-3 examples (one read-only); how to ask for a
+    turn that changes nothing, as an instruction, not a guarantee; which tier for which question,
+    without a credit figure or a model name."""
+    import re
+
+    from quanta_mcp.server import CONVERSE_DESCRIPTION as d
+    for use in ("review of a strategy", "overfitting", "backtest trades", "comparison of two strategies",
+                "indicator or a trigger", "improvement ideas"):
+        assert use in d, use
+    assert "Examples:" in d and d.count("Analyse only — do not create or modify any strategy.") == 2
+    assert "not a guarantee" in d
+    for tier in ("eco = ", "medium = ", "ultra = "):
+        assert tier in d, tier
+    assert not re.search(r"\d+\s*credits?", d)  # #3406: no per-tier credit figure
+    assert not any(name in d.lower() for name in _MODEL_NAMES)
