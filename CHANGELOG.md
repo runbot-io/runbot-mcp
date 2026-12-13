@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.0.10
+
+Payment safety and the wallet (research MCP audit of 2026-12-13).
+
+- `runbot-mcp-wallet set-key` no longer replaces a stored key. If a key is already in your keychain or key file,
+  it prints that key's address and stops without changing anything. To replace the key on purpose, back it up
+  first, then run `set-key --replace`. Before, running step 1 again (`--generate` especially) silently replaced
+  the key of a funded address.
+- An optional `max_usd` for `quanta_research_call` and `quanta_research_pay`. If the service asks more than this
+  amount at payment time, the call is refused (`above_max_usd`) and nothing is signed. `quote_only` returns the
+  value to pass (`would_pay.max_usd_to_pass`). This is not a default ceiling: without `max_usd`, the call works
+  as before, within your own limits only.
+- `ack` and `set-key` must be run in a terminal: a confirmation word piped in (`echo agree | ...`) is refused.
+- `set-key` and `ack` check the key store before printing the notice. Without a keychain, you learn it before
+  typing `agree`. A paid call refused for a missing acknowledgement also says when there is no wallet key, and
+  points to `set-key`, which does both in one step.
+- The per-session limit counts like the daily one. A refused or uncharged payment stops counting when its
+  authorisation expires, not when the plugin restarts.
+- A damaged receipt file no longer stops `quanta_research_job` or `quanta_research_pay` from returning the
+  service's answer. If a receipt cannot be written after a payment was sent, the answer and its `job_id` are
+  still returned. Either way, the result carries a named `receipt_warnings` entry.
+- If `RUNBOT_WALLET_RPC_URL` does not answer while signing, the error now names it and says what to do (retry,
+  or unset it). Before, it was a bare `KeyError`.
+- `quote_only` explains its two durations: `quote.validity_s` (how long the price is held) and
+  `would_pay.authorisation_validity_s` (how long the signed authorisation stays valid; you can cap it with
+  `RUNBOT_WALLET_MAX_VALIDITY_S`).
+- `payment_choice.first_run` stays true after a payment that was never sent (`not_sent`).
+- The `upto` scheme (Permit2) is no longer signed: the service offers `exact` only. It will be turned back on
+  when a paid tool needs it.
+
 ## 1.0.9
 
 - A local acknowledgement of the legal notice before a paid research call. `runbot-mcp-wallet set-key` now

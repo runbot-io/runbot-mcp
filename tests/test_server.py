@@ -774,7 +774,8 @@ async def test_bot_trades_sends_the_bot_and_cursor_and_returns_the_page(token_fi
     assert set(tools["quanta_bot_trades"].input_schema["properties"]) == {"bot_id", "limit", "cursor"}
     for needle in ("SAME columns as quanta_backtest_trades", "slippage", "skip_reason", "next_cursor",
                    "contract_start", "untrusted", "fees = the fees booked", "null = not recorded",
-                   "null until the position is redeemed"):  # last three: #3531
+                   "null until the position is redeemed",  # last three: #3531
+                   "redemption credits booked on the order"):  # #3597
         assert needle in tools["quanta_bot_trades"].description, needle
 
 
@@ -911,6 +912,30 @@ async def test_import_returns_the_new_strategy_and_a_refusal_carries_its_named_e
     assert set(tools["quanta_import_strategy"].input_schema["properties"]) == {"document", "name"}
     for needle in ("EXACTLY", "nothing is repaired", "NOTHING is created", "content_hash", "input_required"):
         assert needle in tools["quanta_import_strategy"].description, needle
+
+
+# --------------------------------------------------------------------------- #3530 normalization refusal
+def test_a_normalization_refusal_carries_what_to_resend():
+    """#3530: the MCP result keeps the refusal's paths, the values the save would store and the
+    changes to send instead; the tool descriptions say how to use them."""
+    from quanta_mcp.client import TaskView
+    from quanta_mcp.server import SET_PARAM_DESCRIPTION, WHAT_IF_DESCRIPTION
+
+    resend = [{"path": "triggersIn", "value": [{"name": "contractPeriod", "configs": {"minute5": [1, 4]}}]}]
+    v = TaskView("t-9")
+    v.apply_task({"id": "t-9", "contextId": "c", "status": {"state": "TASK_STATE_REJECTED", "message": {
+        "parts": [{"text": "This what-if was not run."},
+                  {"data": {"code": "normalization_would_change_other_rules", "path": "triggersIn.1.configs.minute5",
+                            "other_changes": ["triggersIn.1.configs.minute15.0"],
+                            "would_store": {"triggersIn.1.configs.minute15.0": -1},
+                            "resend_changes": resend, "charged": False}}]}}})
+    out = v.result()
+    assert out["code"] == "normalization_would_change_other_rules"
+    assert out["other_changes"] == ["triggersIn.1.configs.minute15.0"]
+    assert out["would_store"] == {"triggersIn.1.configs.minute15.0": -1} and out["resend_changes"] == resend
+    for text in (SET_PARAM_DESCRIPTION, WHAT_IF_DESCRIPTION):
+        assert "resend_changes" in text and "would_store" in text
+    assert "together in one call" in WHAT_IF_DESCRIPTION
 
 
 @pytest.mark.asyncio

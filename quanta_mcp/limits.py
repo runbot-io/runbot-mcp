@@ -189,16 +189,36 @@ class Budget:
 
     def __init__(self, limits: Limits, spent_since: Callable[[float], int], *,
                  clock: Callable[[], float] = time.time,
-                 settled_since: Optional[Callable[[float], int]] = None):
+                 settled_since: Optional[Callable[[float], int]] = None,
+                 counted_by_id: Optional[Callable[[Mapping[str, int]], int]] = None):
         self.limits = limits
         self._spent_since = spent_since
         self._settled_since = settled_since
         self._clock = clock
-        self.session_atomic = 0
+        #: #3694 m6: how much of this session's receipts still counts, by the
+        #: same rule as the day limit (:meth:`ReceiptStore.counted_by_id`). The
+        #: research door wires it; without it a commit counts until restart.
+        self.counted_by_id = counted_by_id
+        #: Committed amounts this session: by receipt id, and without one.
+        self._session_receipts: dict[str, int] = {}
+        self._session_untracked = 0
         #: Receipts created at or after this instant belong to this session.
         self.started = clock()
         #: Held from the limit check until the receipt is on disk: one payment at a time.
         self.lock = asyncio.Lock()
+
+    @property
+    def session_atomic(self) -> int:
+        """What this session's authorisations still commit. A receipt counts as
+        the day limit counts it (#3694 m6): nothing once ``not_sent``, nothing
+        once a ``refused`` / ``not_charged`` / ``send_unknown`` authorisation
+        has expired, its settled amount once settled. Before, a refused or
+        uncharged payment counted until the plugin restarted."""
+        tracked = 0
+        if self._session_receipts:
+            tracked = (self.counted_by_id(self._session_receipts) if self.counted_by_id is not None
+                       else sum(self._session_receipts.values()))
+        return self._session_untracked + tracked
 
     def now(self) -> float:
         return self._clock()
@@ -211,19 +231,22 @@ class Budget:
             raise LimitExceeded("per_call", lim.per_call_atomic, 0)
         if lim.per_call_atomic is not None and amount_atomic > lim.per_call_atomic:
             raise LimitExceeded("per_call", lim.per_call_atomic, amount_atomic)
-        if lim.per_session_atomic is not None and self.session_atomic + amount_atomic > lim.per_session_atomic:
-            raise LimitExceeded("per_session", lim.per_session_atomic, amount_atomic, self.session_atomic)
+        if lim.per_session_atomic is not None:
+            session = self.session_atomic
+            if session + amount_atomic > lim.per_session_atomic:
+                raise LimitExceeded("per_session", lim.per_session_atomic, amount_atomic, session)
         if lim.per_day_atomic is not None:
             day = self._spent_since(self._clock() - DAY_S)
             if day + amount_atomic > lim.per_day_atomic:
                 raise LimitExceeded("per_day", lim.per_day_atomic, amount_atomic, day)
 
-    def commit(self, amount_atomic: int) -> None:
-        self.session_atomic += amount_atomic
-
-    def release(self, amount_atomic: int) -> None:
-        """A reservation whose signature never left this machine."""
-        self.session_atomic = max(0, self.session_atomic - amount_atomic)
+    def commit(self, amount_atomic: int, receipt_id: Optional[str] = None) -> None:
+        """Count a signed authorisation against this session. With its
+        ``receipt_id`` it then counts as its receipt does (#3694 m6)."""
+        if receipt_id is None:
+            self._session_untracked += amount_atomic
+        else:
+            self._session_receipts[receipt_id] = amount_atomic
 
     def view(self) -> dict:
         day_ago = self._clock() - DAY_S

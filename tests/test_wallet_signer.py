@@ -63,6 +63,13 @@ def key_file(tmp_path, key_hex) -> Path:
     return p
 
 
+@pytest.fixture
+def upto_signable(monkeypatch):
+    """#3694 n8: ``upto`` is off by default; its signing path stays tested."""
+    from quanta_mcp import wallet
+    monkeypatch.setattr(wallet, "SIGNABLE_SCHEMES", (wallet.SCHEME_EXACT, wallet.SCHEME_UPTO))
+
+
 def _limits(call="1.00", session="5.00", day="10.00", **kw) -> Limits:
     env = {"QUANTA_WALLET_LIMIT_PER_CALL_USD": call, "QUANTA_WALLET_LIMIT_PER_SESSION_USD": session,
            "QUANTA_WALLET_LIMIT_PER_DAY_USD": day}
@@ -345,7 +352,7 @@ def test_runbot_names_win_over_quanta_fallbacks():
 
 # -------------------------------------------------------------------- upto = the ceiling
 
-async def test_upto_signs_the_ceiling_never_more(tmp_path, key_file, acct):
+async def test_upto_signs_the_ceiling_never_more(tmp_path, key_file, acct, upto_signable):
     ceiling = 450_000
     fake = FakeResearch([requirement("upto", amount=ceiling)],
                         job_view={**settled_view(amount=1_858), "tool": "expert.turn"})
@@ -366,7 +373,7 @@ async def test_upto_signs_the_ceiling_never_more(tmp_path, key_file, acct):
     assert door.receipts.spent_since(0) == 1_858
 
 
-async def test_upto_ceiling_above_the_limit_is_refused_whatever_the_estimate(tmp_path, key_file):
+async def test_upto_ceiling_above_the_limit_is_refused_whatever_the_estimate(tmp_path, key_file, upto_signable):
     fake = FakeResearch([requirement("upto", amount=1_500_000)])
     door = _door(tmp_path, key_file, fake)  # per call 1.00 < ceiling 1.50, quote says 0.25
     door.wallet = NoSign()
@@ -395,7 +402,7 @@ async def test_a_signed_amount_above_the_approved_one_is_never_sent(tmp_path, ke
 # ------------------------------------------------------------------- the key stays put
 
 async def test_the_key_never_appears_in_logs_results_receipts_or_requests(tmp_path, key_file, key_hex, acct,
-                                                                          caplog, capsys):
+                                                                          caplog, capsys, upto_signable):
     caplog.set_level(logging.DEBUG)
     logging.getLogger().setLevel(logging.DEBUG)
     fake = FakeResearch([requirement(), requirement("upto", amount=300_000)])
@@ -533,7 +540,7 @@ def test_the_door_reaches_research_paths_only(tmp_path, key_file):
     ("upto", 450_000, None, 450_000),           # no amount: the ceiling
 ])
 async def test_the_server_settle_amount_is_trusted_only_for_upto_within_the_ceiling(
-        tmp_path, key_file, scheme, ceiling, reported, counted):
+        tmp_path, key_file, scheme, ceiling, reported, counted, upto_signable):
     view = settled_view()
     if reported is None:
         view["payment"]["receipt"].pop("amount")

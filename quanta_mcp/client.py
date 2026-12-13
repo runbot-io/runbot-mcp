@@ -349,7 +349,9 @@ def _status_detail(status: dict) -> tuple[Optional[str], Optional[str], dict]:
                                    # #3029: what a cap_concurrent refusal counted
                                    "running_operations", "max_concurrent_operations",
                                    # plan 2.5: a refused strategy file's named errors [{code, path, message}]
-                                   "errors")})
+                                   "errors",
+                                   # #3530: a normalization refusal — what to resend
+                                   "path", "other_changes", "would_store", "resend_changes")})
     return code, text, extra
 
 

@@ -15,8 +15,9 @@ put in a tool result, a receipt or an error message, and never sent: only the
 signed authorisation leaves the machine, to the research service, which
 stores no wallet (PRD §17.1).
 
-**What may be signed** (:func:`check_requirement`): the ``exact`` and ``upto``
-schemes, USDC on Base mainnet (``eip155:8453``) or Base Sepolia
+**What may be signed** (:func:`check_requirement`): the ``exact`` scheme
+(:data:`SIGNABLE_SCHEMES`; ``upto`` is coded but off until the service offers
+it, #3694 n8), USDC on Base mainnet (``eip155:8453``) or Base Sepolia
 (``eip155:84532``), whichever the service's 402 asks for. Mainnet is refused
 only when the user sets ``RUNBOT_WALLET_TESTNET_ONLY=true``. Any other network
 or asset is refused. Signing goes through the upstream x402 SDK
@@ -31,6 +32,8 @@ call: the hosted MCP endpoint imports ``quanta_mcp.server`` and never signs.
 
 CLI (``runbot-mcp-wallet``): ``set-key`` (hidden prompt; ``--generate`` makes a
 new key), ``ack``, ``address``, ``status``, ``receipts``. A key is never an argument.
+``set-key`` never replaces a stored key silently: with a key already there it
+prints that key's address and stops, unless ``--replace`` (#3694 B1).
 
 **The legal acknowledgement** (#3389 A3): ``set-key`` prints the legal notice
 and stores the key only once the user types the confirmation word; ``ack``
@@ -38,8 +41,10 @@ does the same without touching the key (a key file written by hand, or a new
 notice version). The record ``{version, at}`` is stored beside the key
 (keychain entry ``runbot-mcp/x402-wallet-legal-ack``, or ``<key file>.legal-ack.json``
 mode 600), and a paid research call without an acknowledgement of the notice
-in force is refused locally (:mod:`quanta_mcp.research`). A reminder, not a
-control: anything that skips this CLI skips it.
+in force is refused locally (:mod:`quanta_mcp.research`). The confirmation
+word is read from a terminal only: piped input is refused (#3694 m5), so an
+assistant running a shell command cannot type it for the user. Still a
+reminder, not a control: anything that skips this CLI skips it.
 """
 
 from __future__ import annotations
@@ -63,6 +68,10 @@ from quanta_mcp.settings import setting
 
 SCHEME_EXACT, SCHEME_UPTO = "exact", "upto"
 SCHEMES = (SCHEME_EXACT, SCHEME_UPTO)
+#: The schemes this plugin signs (#3694 n8): ``exact`` only. ``upto`` (Permit2)
+#: stays coded and tested, but off until the service sells it (expert.ask):
+#: a scheme nobody offers is attack surface, not a feature.
+SIGNABLE_SCHEMES: tuple[str, ...] = (SCHEME_EXACT,)
 X402_VERSION = 2
 
 KEYRING_SERVICE = "runbot-mcp"
@@ -136,9 +145,9 @@ def check_requirement(req: Any, *, allow_mainnet: bool, max_validity_s: Optional
     if not isinstance(req, dict):
         raise PaymentRefused("payment_unreadable", "The service's payment requirement is not an object.")
     scheme = req.get("scheme")
-    if scheme not in SCHEMES:
+    if scheme not in SIGNABLE_SCHEMES:
         raise PaymentRefused("scheme_not_supported", f"The payment scheme {scheme!r} is not supported "
-                                                     "(exact and upto only).")
+                                                     f"(this plugin signs {', '.join(SIGNABLE_SCHEMES)} only).")
     network = NETWORKS.get(req.get("network"))
     if network is None:
         raise PaymentRefused("network_not_allowed", f"The network {req.get('network')!r} is not allowed "
@@ -367,13 +376,6 @@ def _account(key: str):
         raise WalletError("the stored wallet key is not a valid private key") from None
 
 
-def _rpc_chain_id(rpc_url: str) -> int:
-    import httpx
-    r = httpx.post(rpc_url, json={"jsonrpc": "2.0", "id": 1, "method": "eth_chainId", "params": []}, timeout=15,
-                   headers={"user-agent": "runbot-mcp-wallet"})
-    return int(r.json()["result"], 16)
-
-
 #: ``balanceOf(address)`` selector (ERC-20).
 _BALANCE_OF = "0x70a08231"
 
@@ -400,9 +402,20 @@ def _hex_int(value: Any, what: str) -> int:
         raise WalletError(f"RUNBOT_WALLET_RPC_URL answered an unreadable {what}") from None
 
 
+def _rpc_chain_id(rpc_url: str) -> int:
+    """The chain id ``rpc_url`` serves; :class:`WalletError` naming what failed
+    when it does not answer (#3694 m8: it was a bare ``KeyError``)."""
+    return _hex_int(_rpc(rpc_url, "eth_chainId", []), "chain id")
+
+
+#: #3694 m8: the next step when the optional RPC fails while signing.
+RPC_NEXT_STEP = ("retry, or unset RUNBOT_WALLET_RPC_URL in the plugin's registration (an exact payment is signed "
+                 "without it; the RPC only reads the balance)")
+
+
 def rpc_network(rpc_url: str) -> Network:
     """The network ``rpc_url`` serves, among the ones this plugin pays on."""
-    chain_id = _hex_int(_rpc(rpc_url, "eth_chainId", []), "chain id")
+    chain_id = _rpc_chain_id(rpc_url)
     for network in NETWORKS.values():
         if network.chain_id == chain_id:
             return network
@@ -452,8 +465,13 @@ class Wallet:
         model = PaymentRequirements.model_validate(req)
         acct = _account(self.keys.load())
         if self.rpc_url:
-            if _rpc_chain_id(self.rpc_url) != network.chain_id:
-                raise WalletError(f"RUNBOT_WALLET_RPC_URL is not a {network.id} RPC")
+            try:
+                chain_id = _rpc_chain_id(self.rpc_url)
+            except WalletError as exc:
+                raise WalletError(f"{exc}: {RPC_NEXT_STEP}") from None
+            if chain_id != network.chain_id:
+                raise WalletError(f"RUNBOT_WALLET_RPC_URL is not a {network.id} RPC: set a {network.id} RPC, or "
+                                  "unset it")
             signer: Any = EthAccountSignerWithRPC(acct, self.rpc_url)
             exts = extensions if isinstance(extensions, dict) else None
         else:
@@ -525,6 +543,39 @@ def _console_never_crashes() -> None:
                 pass
 
 
+def _stdin_is_terminal() -> bool:
+    """#3694 m5: the confirmation word and the key are typed by a person at a
+    terminal, never piped (``echo agree | runbot-mcp-wallet ack``)."""
+    stdin = sys.stdin
+    try:
+        return stdin is not None and stdin.isatty()
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+NOT_A_TERMINAL = ("this command must be run by the user in a terminal: it reads the confirmation word (and a key) "
+                  "typed at the keyboard, never from a pipe or a script. Nothing was stored")
+
+
+def _existing_key(keys: KeyStore) -> Optional[str]:
+    """#3694 B1: ``None`` when no key is stored, else what is there (the full
+    address, or why the stored key cannot be read). Also tests the key store
+    before anything else (#3694 m4): an unusable keychain raises here, before
+    the notice is printed."""
+    if keys.key_file is None:
+        keys._kr()  # no usable OS keychain: WalletError now, not after "agree"
+    try:
+        key = keys.load()
+    except NoKeyError:
+        return None
+    except WalletError as exc:
+        return f"a key that cannot be read ({exc})"
+    try:
+        return f"address {_account(key).address}"
+    finally:
+        del key
+
+
 def _confirm_notice() -> bool:
     """Print the full legal notice and read the confirmation word (#3389 A3).
     No terminal input (EOF) is a refusal."""
@@ -566,6 +617,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     sk = sub.add_parser("set-key", help="store the wallet key (hidden prompt; never an argument)")
     sk.add_argument("--generate", action="store_true", help="create a NEW key instead of typing one")
+    sk.add_argument("--replace", action="store_true",
+                    help="replace a key already stored (its funds are lost unless that key is backed up)")
     sub.add_parser("ack", help="read the legal notice and acknowledge it (needed before a paid call)")
     ad = sub.add_parser("address", help="the wallet's address (to fund it)")
     ad.add_argument("--full", action="store_true", help="print the whole address")
@@ -575,6 +628,23 @@ def main(argv: Optional[list[str]] = None) -> int:
     _console_never_crashes()
     keys = KeyStore.from_env()
     try:
+        if args.cmd in ("set-key", "ack") and not _stdin_is_terminal():
+            print(f"runbot-mcp-wallet: {NOT_A_TERMINAL}", file=sys.stderr)
+            return 2
+        existing = None
+        if args.cmd == "set-key":
+            # #3694 B1 + m4: the key store is read BEFORE the notice; a key
+            # already there is never replaced silently.
+            existing = _existing_key(keys)
+            if existing is not None and not args.replace:
+                print(f"runbot-mcp-wallet: a wallet key is already stored in {keys.where()}: {existing}. "
+                      "set-key would replace it, and the funds on that address are lost unless that key is "
+                      "backed up. Nothing was changed. To keep using it, there is nothing to do (a new legal "
+                      "notice is acknowledged with: runbot-mcp-wallet ack). To replace it on purpose, back it up "
+                      "first, then run: runbot-mcp-wallet set-key --replace", file=sys.stderr)
+                return 2
+        elif args.cmd == "ack":
+            keys.load_ack()  # #3694 m4: an unreadable store fails now, not after "agree"
         if args.cmd in ("set-key", "ack") and not _confirm_notice():
             from quanta_mcp.legal import ACK_WORD
             print(f'runbot-mcp-wallet: not confirmed (type "{ACK_WORD}"): nothing was stored', file=sys.stderr)
@@ -588,6 +658,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 key = Account.create().key.hex()
             else:
                 key = getpass.getpass("wallet private key (hex, hidden): ")
+            if existing is not None:
+                print(f"replacing the stored key ({existing}) as asked by --replace")
             keys.store(key)
             del key
             print(f"stored in {keys.where()}; address {_short(Wallet(keys).address())}")

@@ -23,3 +23,12 @@ def _legal_ack_assumed(monkeypatch):
     which turns it back on; every other test pays as an acknowledged user."""
     from quanta_mcp.research import ResearchDoor
     monkeypatch.setattr(ResearchDoor, "require_legal_ack", False)
+
+
+@pytest.fixture(autouse=True)
+def _cli_at_a_terminal(monkeypatch):
+    """#3694 m5: ``ack`` / ``set-key`` refuse a stdin that is not a terminal,
+    and pytest's stdin never is one. Every CLI test types at a terminal; the
+    refusal itself is tested in test_payment_safety_3694.py."""
+    from quanta_mcp import wallet
+    monkeypatch.setattr(wallet, "_stdin_is_terminal", lambda: True)

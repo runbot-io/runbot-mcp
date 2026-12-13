@@ -223,6 +223,16 @@ class ReceiptStore:
             return 0
         return signed
 
+    def counted_by_id(self, committed: Mapping[str, int]) -> int:
+        """What the receipts ``committed`` (id → amount committed) still count,
+        by :meth:`counted_atomic` (#3694 m6: the session limit follows the
+        day limit's rule). A receipt file that is gone counts its committed
+        amount: never less than was signed, on a guess."""
+        now = self._clock()
+        found = {r["receipt_id"]: r for r in self.all() if r.get("receipt_id") in committed}
+        return sum(self.counted_atomic(found[rid], now) if rid in found else amount
+                   for rid, amount in committed.items())
+
     def spent_since(self, since_ts: float) -> int:
         """Atomic units committed by receipts created at or after ``since_ts``."""
         now = self._clock()

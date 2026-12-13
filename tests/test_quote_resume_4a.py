@@ -108,8 +108,10 @@ async def test_quote_only_signs_nothing_writes_nothing_and_says_what_it_would_pa
     assert out["quote_only"] is True and out["signed"] is False and out["status"] == 402
     assert out["quote"] == {"price_usd": "0.25"}
     assert out["would_sign"] is True
+    # #3694 M1 + m9: the price to pass back as max_usd, and how long the authorisation would hold.
     assert out["would_pay"] == {"scheme": "exact", "network": "eip155:84532", "amount_atomic": "250000",
-                                "amount_usd": "0.250000"}
+                                "amount_usd": "0.250000", "max_usd_to_pass": "0.250000",
+                                "authorisation_validity_s": 1200}
     assert out["accepts"][0]["amount"] == "250000" and "x402" not in out
     assert fake.payments == [] and _receipts(tmp_path) == []
     assert all("x-payment" not in r.headers for r in fake.requests) and len(fake.requests) == 1

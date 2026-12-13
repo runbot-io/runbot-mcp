@@ -59,7 +59,7 @@ import json
 import logging
 import os
 import re
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Union
 
 import httpx
 
@@ -73,6 +73,7 @@ from quanta_mcp.wallet import (
     BASE_MAINNET,
     BASE_SEPOLIA,
     KeyStore,
+    RPC_NEXT_STEP,
     NoKeyError,
     PaymentRefused,
     Wallet,
@@ -131,7 +132,10 @@ CALL_DESCRIPTION = (
     "session, per day); a call above a limit is refused locally and nothing is signed. You cannot raise a limit: "
     "only the user can, in the plugin settings. quote_only=true gets the price and the payment requirements of a "
     "paid skill WITHOUT signing anything (show it to the user before paying); it also says whether the user's "
-    "limits allow it. Without quote_only, a paid call signs and returns the job (202, payment authorised); it is "
+    "limits allow it. Then pay with max_usd set to the price the user accepted (would_pay.max_usd_to_pass): if "
+    "the service asks more at payment time, the call is refused (above_max_usd) and nothing is signed; max_usd "
+    "is optional and there is no default ceiling. Without quote_only, a paid call signs and returns the job "
+    "(202, payment authorised); it is "
     "settled only if the job succeeds — follow it with quanta_research_job. If the network cuts after signing, "
     "the same payment is resent once and the service returns the job it already opened (never a second charge); "
     "otherwise the receipt says send_unknown. Each payment leaves a receipt file on the user's machine. "
@@ -154,7 +158,8 @@ JOB_DESCRIPTION = (
     "after it finished; a job still running expires at its run deadline (5 h after it started).")
 PAY_DESCRIPTION = (
     "Pay again for a research job whose result is withheld (its first settle was refused). Signed from the "
-    "user's wallet within the user's limits, like quanta_research_call.")
+    "user's wallet within the user's limits, like quanta_research_call. Pass max_usd: the price the user "
+    "accepted; a higher price is refused, nothing signed.")
 START_DESCRIPTION = (
     "Free, no wallet, no token: CALL THIS FIRST. What Runbot's research service does and never does, the "
     "price list of its paid tools, the payment state and the next step, plus 'payment_choice': how this user "
@@ -269,6 +274,63 @@ def _bad_job_id(job_id: object) -> str:
                 "Use the full job_id from the answer or the receipt.")
     return "Not a research job id."
 
+
+def _receipt_warning(exc: Exception) -> dict:
+    """#3694 m7: a receipt that could not be read or written, named beside the
+    service's answer instead of replacing it."""
+    return {"error": "receipts_unreadable",
+            "message": f"{exc}. The service's answer above is complete; the local receipt is not up to date. Fix "
+                       "or move the damaged file in the receipts directory (runbot-mcp-wallet receipts names it)."}
+
+
+def _warnings(warnings: list) -> dict:
+    return {"receipt_warnings": warnings} if warnings else {}
+
+
+def max_usd_atomic(max_usd: Any) -> Optional[int]:
+    """#3694 M1: the caller's optional ``max_usd`` in atomic USDC. ``None``
+    when not given (no ceiling: there is no default one). Raises
+    :class:`ValueError` when it is not a positive amount."""
+    if max_usd is None:
+        return None
+    from decimal import Decimal, InvalidOperation
+    if isinstance(max_usd, bool) or not isinstance(max_usd, (int, float, str)):
+        raise ValueError("max_usd must be an amount in USD, e.g. the quoted price \"0.25\"")
+    try:
+        value = Decimal(str(max_usd).strip())
+    except InvalidOperation:
+        raise ValueError("max_usd must be an amount in USD, e.g. the quoted price \"0.25\"") from None
+    atomic = int(value * ATOMIC_PER_USD) if value.is_finite() else 0
+    if atomic <= 0:
+        raise ValueError("max_usd must be a positive amount in USD (at least 0.000001)")
+    return atomic
+
+
+def _validity_note(quote: Any, authorisation_s: int, user_max_s: Optional[int]) -> str:
+    """#3694 m9: the quote carries two durations that mean different things."""
+    held = quote.get("validity_s") if isinstance(quote, dict) else None
+    price = (f"quote.validity_s ({held} s) is how long this PRICE is held; " if isinstance(held, int)
+             and not isinstance(held, bool) else "")
+    cap = (f"the user caps it at {user_max_s} s (RUNBOT_WALLET_MAX_VALIDITY_S)" if user_max_s is not None
+           else "the user can cap it with RUNBOT_WALLET_MAX_VALIDITY_S (a longer one is then refused, nothing "
+                "signed)")
+    return (f"{price}the payment authorisation signed would stay valid {authorisation_s} s, long enough for the job "
+            f"to queue, run and be settled when it succeeds; until it expires an unsettled authorisation counts "
+            f"against the limits; {cap}.")
+
+
+def _bad_max_usd(exc: ValueError) -> dict:
+    return {"error": "invalid_max_usd", "signed": False,
+            "message": f"{exc}. Nothing was signed and nothing was paid."}
+
+
+def _above_max(amount: int, max_atomic: int) -> dict:
+    return {"error": "above_max_usd", "signed": False, "price_usd": usd(amount), "max_usd": usd(max_atomic),
+            "message": f"The service asks {usd(amount)} USD now, above the max_usd {usd(max_atomic)} this call "
+                       "allowed (the price the user accepted). Nothing was signed and nothing was paid. Quote "
+                       "again (quote_only=true), show the new price to the user, and pay only if they accept it."}
+
+
 class ResearchDoor:
     #: #3389 A3: a paid call needs the user's local acknowledgement of the
     #: legal notice in force (``runbot-mcp-wallet ack``). A reminder, not a
@@ -286,6 +348,9 @@ class ResearchDoor:
         self.wallet = wallet
         self.budget = budget
         self.receipts = receipts
+        if budget.counted_by_id is None:
+            # #3694 m6: this session's commitments count as their receipts do.
+            budget.counted_by_id = receipts.counted_by_id
         self._transport = transport
         self.partner_doc = partner_doc
 
@@ -314,8 +379,10 @@ class ResearchDoor:
 
     # ------------------------------------------------------------ payment
     async def _paid_request(self, http: httpx.AsyncClient, method: str, path: str, body: Optional[dict], *,
-                            tool: str, first: httpx.Response) -> dict:
-        """``first`` is the unpaid 402. Signs at most ONE authorisation."""
+                            tool: str, first: httpx.Response, max_atomic: Optional[int] = None) -> dict:
+        """``first`` is the unpaid 402. Signs at most ONE authorisation.
+        ``max_atomic`` (#3694 M1, the caller's ``max_usd``): a requirement
+        above it is refused before any limit, receipt or signature."""
         refusal = await self._legal_ack_refusal()
         if refusal is not None:
             first_body = _body(first)
@@ -345,6 +412,11 @@ class ResearchDoor:
             return {**out, "status": 402, "quote": first_body.get("quote") if isinstance(first_body, dict) else None}
         req, network = chosen
         amount = int(req["amount"])
+        if max_atomic is not None and amount > max_atomic:
+            first_body = _body(first)
+            return {**_above_max(amount, max_atomic), "status": 402,
+                    "quote": first_body.get("quote") if isinstance(first_body, dict) else None}
+        warnings: list[dict] = []
         async with self.budget.lock:
             try:
                 # Check + receipt under the cross-process lock: once the receipt
@@ -367,16 +439,21 @@ class ResearchDoor:
                     self.wallet.sign, req, network, resource=challenge.get("resource"),
                     extensions=challenge.get("extensions"), max_validity_s=limits.max_validity_s)
             except WalletError as exc:
-                self.receipts.update(receipt, state="not_sent")
-                return {"error": "wallet_unavailable", "message": f"The wallet cannot sign: {exc}. Nothing was paid."}
+                self._update_or_warn(receipt, warnings, state="not_sent")
+                return {"error": "wallet_unavailable", "message": f"The wallet cannot sign: {exc}. Nothing was paid.",
+                        **_warnings(warnings)}
             except Exception as exc:  # noqa: BLE001 — SDK / pydantic / RPC: the text may quote the payload
-                self.receipts.update(receipt, state="not_sent")
+                self._update_or_warn(receipt, warnings, state="not_sent")
                 logger.error("x402 signing failed error=%s (nothing sent)", type(exc).__name__)
+                rpc_set = getattr(self.wallet, "rpc_url", None)
+                hint = f" If RUNBOT_WALLET_RPC_URL is set: {RPC_NEXT_STEP}." if rpc_set else ""
                 return {"error": "wallet_unavailable",
                         "message": f"The wallet could not sign this payment ({type(exc).__name__}). Nothing was "
-                                   "sent and nothing was paid."}
-            self.receipts.update(receipt, valid_before=signed.facts.valid_before)
-            self.budget.commit(amount)
+                                   f"sent and nothing was paid.{hint}", **_warnings(warnings)}
+            self.budget.commit(amount, receipt["receipt_id"])
+            # The "signed" receipt is on disk and counts: a failed update only
+            # loses its exact expiry (#3694 m7: never the answer).
+            self._update_or_warn(receipt, warnings, valid_before=signed.facts.valid_before)
         resent = False
         try:
             response = await http.request(method, self.url(path), json=body, headers={PAYMENT_HEADER: signed.header})
@@ -390,21 +467,26 @@ class ResearchDoor:
                                               headers={PAYMENT_HEADER: signed.header})
             except httpx.HTTPError as exc:
                 del signed
-                self.receipts.update(receipt, state="send_unknown")
+                self._update_or_warn(receipt, warnings, state="send_unknown")
                 return {"error": "research_unreachable", "receipt": self._public(receipt),
                         "message": f"The paid request could not be completed, twice ({type(exc).__name__}). The "
                                    "authorisation may or may not have reached the service; it is settled only if a "
                                    "job succeeds, and expires on its own (valid_before): until then it counts "
-                                   "against the limits. Nothing more was signed."}
+                                   "against the limits. Nothing more was signed.", **_warnings(warnings)}
         del signed
         out = _body(response)
         out = out if isinstance(out, dict) else {"result": out}
         if resent:
             out["resent_after_network_error"] = True
         if response.status_code in (200, 202) and isinstance(out.get("job_id"), str):
-            self.receipts.update(receipt, job_id=out["job_id"], state="authorised",
-                                 strategy_hash=out.get("strategy_hash"))
-            self._apply_job_view(receipt, out)
+            # #3694 m7: the payment was sent; a receipt that cannot be written
+            # must not drop the service's answer (its job_id reads the result).
+            if self._update_or_warn(receipt, warnings, job_id=out["job_id"], state="authorised",
+                                    strategy_hash=out.get("strategy_hash")):
+                try:
+                    self._apply_job_view(receipt, out)
+                except ReceiptError as exc:
+                    warnings.append(_receipt_warning(exc))
         else:
             # main's paid.py (#3202): a /pay whose settle was refused (nothing
             # moved) answers a fresh 402 with payment.state payment_required;
@@ -424,10 +506,21 @@ class ResearchDoor:
                 state = "refused"
             else:
                 state = "send_unknown"
-            self.receipts.update(receipt, state=state,
+            self._update_or_warn(receipt, warnings, state=state,
                                  job_id=out.get("job_id") if isinstance(out.get("job_id"), str) else None)
             out.pop("x402", None)
-        return {**out, "status": response.status_code, "receipt": self._public(receipt)}
+        return {**out, "status": response.status_code, "receipt": self._public(receipt), **_warnings(warnings)}
+
+    def _update_or_warn(self, receipt: dict, warnings: list, **fields: Any) -> bool:
+        """Update ``receipt``; on :class:`ReceiptError` add a named warning
+        instead of raising (#3694 m7). True when the receipt was written."""
+        try:
+            self.receipts.update(receipt, **fields)
+        except ReceiptError as exc:
+            logger.error("x402 receipt update failed receipt=%s error=%s", receipt.get("receipt_id"), exc)
+            warnings.append(_receipt_warning(exc))
+            return False
+        return True
 
     async def _legal_ack_refusal(self) -> Optional[dict]:
         """#3389 A3: ``None`` when the user acknowledged the notice in force on
@@ -438,8 +531,32 @@ class ResearchDoor:
         try:
             ack = await asyncio.to_thread(self.wallet.keys.load_ack)
         except WalletError as exc:
-            return legal.ack_refusal(None, error=str(exc))
-        return None if legal.ack_is_current(ack) else legal.ack_refusal(ack)
+            refusal = legal.ack_refusal(None, error=str(exc))
+        else:
+            if legal.ack_is_current(ack):
+                return None
+            refusal = legal.ack_refusal(ack)
+        # #3694 m4: with no wallet key either, say so now: set-key records the
+        # acknowledgement AND stores the key, so `ack` would be a wasted step.
+        if await asyncio.to_thread(self._no_key):
+            refusal["wallet_key"] = "missing"
+            refusal["setup_command"] = "runbot-mcp-wallet set-key"
+            refusal["message"] = (
+                f"No wallet key is set on this machine either ({self.wallet.keys.where()}): the USER runs "
+                "`runbot-mcp-wallet set-key` in a terminal instead of `ack` (it prints the notice, records the "
+                "acknowledgement and stores the key in one step), then funds the address. " + refusal["message"])
+        return refusal
+
+    def _no_key(self) -> bool:
+        """True only when no key is stored at all (an unreadable one is not "missing")."""
+        try:
+            key = self.wallet.keys.load()
+        except NoKeyError:
+            return True
+        except WalletError:
+            return False
+        del key
+        return False
 
     def _public(self, receipt: dict) -> dict:
         out = {k: receipt.get(k) for k in _RECEIPT_PUBLIC}
@@ -471,9 +588,13 @@ class ResearchDoor:
             self.receipts.update(receipt, state="not_charged")
 
     # -------------------------------------------------------------- calls
-    async def call(self, skill_id: str, payload: Any, *, quote_only: bool = False) -> dict:
+    async def call(self, skill_id: str, payload: Any, *, quote_only: bool = False, max_usd: Any = None) -> dict:
         if not isinstance(skill_id, str) or not _SKILL_RE.fullmatch(skill_id):
             return {"error": "invalid_skill", "message": "Not a research skill id."}
+        try:
+            max_atomic = max_usd_atomic(max_usd)
+        except ValueError as exc:
+            return _bad_max_usd(exc)
         body = {"input": payload if payload is not None else {}}
         path = f"/research/skills/{skill_id}"
         async with self._client() as http:
@@ -492,10 +613,11 @@ class ResearchDoor:
                     out["signed"] = False
                 return out
             if quote_only:
-                return self._quote(first)
-            return await self._paid_request(http, "POST", path, body, tool=skill_id, first=first)
+                return self._quote(first, max_atomic)
+            return await self._paid_request(http, "POST", path, body, tool=skill_id, first=first,
+                                            max_atomic=max_atomic)
 
-    def _quote(self, first: httpx.Response) -> dict:
+    def _quote(self, first: httpx.Response, max_atomic: Optional[int] = None) -> dict:
         """#3423 lot 4A: a paid skill's 402, read and NOT signed. Says which
         requirement the plugin would sign and whether the user's limits allow
         it now; writes no receipt, reserves nothing."""
@@ -521,15 +643,20 @@ class ResearchDoor:
                 refusals.append(refused.as_result())
                 continue
             amount = int(req["amount"])
+            if max_atomic is not None and amount > max_atomic:
+                return {**out, "would_sign": False, "refusal": _above_max(amount, max_atomic)}
             try:
                 self.budget.check(amount)
             except LimitExceeded as exc:
                 return {**out, "would_sign": False, "refusal": exc.as_result()}
             except ReceiptError as exc:
                 return {**out, "would_sign": False, "refusal": {"error": "receipts_unreadable", "message": str(exc)}}
+            validity = int(req["maxTimeoutSeconds"])
             return {**out, "would_sign": True,
                     "would_pay": {"scheme": req["scheme"], "network": network.id, "amount_atomic": str(amount),
-                                  "amount_usd": usd(amount)}}
+                                  "amount_usd": usd(amount), "max_usd_to_pass": usd(amount),
+                                  "authorisation_validity_s": validity},
+                    "validity_note": _validity_note(body.get("quote"), validity, limits.max_validity_s)}
         return {**out, "would_sign": False,
                 "refusal": refusals[0] if refusals else {"error": "payment_unreadable",
                                                          "message": "The service offered no payment option."}}
@@ -548,13 +675,21 @@ class ResearchDoor:
                                                                     f"({type(exc).__name__})."}
         out = _body(response)
         out = out if isinstance(out, dict) else {"result": out}
-        receipts = [r for r in self.receipts.for_job(job_id) if r["state"] != "not_sent"]
+        # #3694 m7: a damaged receipt file never hides a paid result.
+        try:
+            receipts = [r for r in self.receipts.for_job(job_id) if r["state"] != "not_sent"]
+        except ReceiptError as exc:
+            receipts = []
+            out["receipt_warnings"] = [_receipt_warning(exc)]
         if receipts:
             latest = receipts[-1] if len(receipts) == 1 else max(receipts, key=lambda r: r["created_at"])
-            if response.status_code == 402:
-                self.receipts.update(latest, state="payment_required")
-            elif response.status_code == 200:
-                self._apply_job_view(latest, out)
+            try:
+                if response.status_code == 402:
+                    self.receipts.update(latest, state="payment_required")
+                elif response.status_code == 200:
+                    self._apply_job_view(latest, out)
+            except ReceiptError as exc:
+                out["receipt_warnings"] = [_receipt_warning(exc)]
             out["receipt"] = self._public(latest)
             if out["receipt"].get("explorer_url"):
                 out["explorer_url"] = out["receipt"]["explorer_url"]
@@ -563,11 +698,22 @@ class ResearchDoor:
             out["next_step"] = "The result is withheld until paid: call quanta_research_pay with this job_id."
         return {**out, "status": response.status_code}
 
-    async def pay(self, job_id: str) -> dict:
+    async def pay(self, job_id: str, max_usd: Any = None) -> dict:
         if not isinstance(job_id, str) or not _JOB_RE.fullmatch(job_id):
             return {"error": "invalid_job", "message": _bad_job_id(job_id)}
+        try:
+            max_atomic = max_usd_atomic(max_usd)
+        except ValueError as exc:
+            return _bad_max_usd(exc)
         path = f"/research/jobs/{job_id}/pay"
-        tool = next((r["tool"] for r in self.receipts.for_job(job_id)), "research.pay")
+        warning: Optional[dict] = None
+        try:
+            tool = next((r["tool"] for r in self.receipts.for_job(job_id)), "research.pay")
+        except ReceiptError as exc:
+            # #3694 m7: the tool name only labels the new receipt; a damaged
+            # file is named, never raised. A day limit, which must read every
+            # receipt, still refuses to sign on it (receipts_unreadable).
+            tool, warning = "research.pay", _receipt_warning(exc)
         async with self._client() as http:
             try:
                 first = await http.post(self.url(path))
@@ -576,8 +722,13 @@ class ResearchDoor:
                                                                     f"({type(exc).__name__}). Nothing was paid."}
             if first.status_code != 402:
                 out = _body(first)
-                return {**(out if isinstance(out, dict) else {"result": out}), "status": first.status_code}
-            return await self._paid_request(http, "POST", path, None, tool=tool, first=first)
+                out = {**(out if isinstance(out, dict) else {"result": out}), "status": first.status_code}
+            else:
+                out = await self._paid_request(http, "POST", path, None, tool=tool, first=first,
+                                               max_atomic=max_atomic)
+        if warning is not None:
+            out["receipt_warnings"] = [warning, *out.get("receipt_warnings", [])]
+        return out
 
     def status(self) -> dict:
         try:
@@ -633,7 +784,8 @@ class ResearchDoor:
         user's ``RUNBOT_PARTNER_DOC_URL``, else the one the service's ``start``
         offers (#3423 §7), taken only if it is a plain https:// URL."""
         try:
-            first_run: Optional[bool] = not self.receipts.all()
+            # #3694 n4: a not_sent receipt paid nothing; it does not end the first run.
+            first_run: Optional[bool] = not any(r["state"] != "not_sent" for r in self.receipts.all())
         except ReceiptError:
             first_run = None
         limits = self.budget.limits
@@ -719,8 +871,8 @@ class ResearchDoor:
 
         @server.tool(description=CALL_DESCRIPTION)
         async def quanta_research_call(skill_id: str, input: Optional[dict[str, Any]] = None,
-                                       quote_only: bool = False) -> dict:
-            return await door.call(skill_id, input, quote_only=quote_only)
+                                       quote_only: bool = False, max_usd: Optional[Union[float, str]] = None) -> dict:
+            return await door.call(skill_id, input, quote_only=quote_only, max_usd=max_usd)
 
         @server.tool(description=JOB_DESCRIPTION)
         async def quanta_research_job(job_id: str, part: Optional[str] = None, offset: Optional[int] = None,
@@ -728,8 +880,8 @@ class ResearchDoor:
             return await door.job(job_id, part=part, offset=offset, limit=limit)
 
         @server.tool(description=PAY_DESCRIPTION)
-        async def quanta_research_pay(job_id: str) -> dict:
-            return await door.pay(job_id)
+        async def quanta_research_pay(job_id: str, max_usd: Optional[Union[float, str]] = None) -> dict:
+            return await door.pay(job_id, max_usd=max_usd)
 
         @server.tool(description=STATUS_DESCRIPTION)
         async def quanta_wallet_status() -> dict:
