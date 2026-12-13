@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.9
+
+- A local acknowledgement of the legal notice before a paid research call. `runbot-mcp-wallet set-key` now
+  prints the notice and stores the key only once you type `agree`; it records `{version, at}` beside the key
+  (keychain entry `runbot-mcp/x402-wallet-legal-ack`, or `<your key file>.legal-ack.json`, mode 600). The new
+  `runbot-mcp-wallet ack` does the same without touching the key: run it if you wrote your key file yourself
+  (`RUNBOT_WALLET_KEY_FILE`), or when the notice changes version. A paid `quanta_research_call` or
+  `quanta_research_pay` without an acknowledgement of the notice in force is refused on your machine
+  (`legal_ack_required`, with the full notice and the one command to run); nothing is signed. Free tools and
+  `quote_only` are unaffected. `runbot-mcp-wallet status` shows `legal_ack`. This is a reminder, not a
+  control: it lives on your machine, and anything that does not go through this plugin's wallet (a direct HTTP
+  call to the service) skips it.
+
 ## 1.0.8
 
 - The method guide in French: `quanta_guide(section?, lang)` takes `lang="fr"` (default `"en"`; any other value

@@ -11,6 +11,9 @@ One paid call (:meth:`ResearchDoor.call`):
    ``PAYMENT-REQUIRED`` header) and pick the first requirement this plugin may
    sign (:func:`quanta_mcp.wallet.check_requirement`: scheme, network
    allowlist, USDC, validity);
+   Without the user's local acknowledgement of the legal notice in force
+   (``runbot-mcp-wallet ack``, #3389 A3) the call stops here, refused with
+   the notice: nothing is signed, no receipt. A reminder, not a control;
 3. under the budget lock: check the user's limits (:mod:`quanta_mcp.limits`).
    **Above a limit: no signature**, the call ends with ``limit_exceeded``;
 4. write the receipt (state ``signed``), sign, re-check the signed payload,
@@ -131,7 +134,9 @@ CALL_DESCRIPTION = (
     "limits allow it. Without quote_only, a paid call signs and returns the job (202, payment authorised); it is "
     "settled only if the job succeeds — follow it with quanta_research_job. If the network cuts after signing, "
     "the same payment is resent once and the service returns the job it already opened (never a second charge); "
-    "otherwise the receipt says send_unknown. Each payment leaves a receipt file on the user's machine.")
+    "otherwise the receipt says send_unknown. Each payment leaves a receipt file on the user's machine. "
+    "A paid call needs the user's acknowledgement of the legal notice on this machine: without it the call is "
+    "refused locally (legal_ack_required, with the notice; nothing signed) and the USER runs runbot-mcp-wallet ack.")
 JOB_DESCRIPTION = (
     "Read a research job by its job_id: its state and, once it succeeded and was settled, its result and the "
     "payment receipt (transaction, and explorer_url: its block-explorer page). The job_id alone reads a paid "
@@ -265,6 +270,11 @@ def _bad_job_id(job_id: object) -> str:
     return "Not a research job id."
 
 class ResearchDoor:
+    #: #3389 A3: a paid call needs the user's local acknowledgement of the
+    #: legal notice in force (``runbot-mcp-wallet ack``). A reminder, not a
+    #: control (:mod:`quanta_mcp.legal`).
+    require_legal_ack: bool = True
+
     def __init__(self, base_url: str, wallet: Wallet, budget: Budget, receipts: ReceiptStore, *,
                  transport: Optional[httpx.AsyncBaseTransport] = None, partner_doc: Optional[str] = None):
         from quanta_mcp.client import ConfigError, check_base_url
@@ -306,6 +316,11 @@ class ResearchDoor:
     async def _paid_request(self, http: httpx.AsyncClient, method: str, path: str, body: Optional[dict], *,
                             tool: str, first: httpx.Response) -> dict:
         """``first`` is the unpaid 402. Signs at most ONE authorisation."""
+        refusal = await self._legal_ack_refusal()
+        if refusal is not None:
+            first_body = _body(first)
+            return {**refusal, "status": 402,
+                    "quote": first_body.get("quote") if isinstance(first_body, dict) else None}
         challenge = challenge_of(first)
         if challenge is None:
             return {"error": "payment_unreadable", "status": 402,
@@ -413,6 +428,18 @@ class ResearchDoor:
                                  job_id=out.get("job_id") if isinstance(out.get("job_id"), str) else None)
             out.pop("x402", None)
         return {**out, "status": response.status_code, "receipt": self._public(receipt)}
+
+    async def _legal_ack_refusal(self) -> Optional[dict]:
+        """#3389 A3: ``None`` when the user acknowledged the notice in force on
+        this machine, else the local refusal carrying the notice. Checked before
+        any limit, receipt or signature: a refused call leaves no trace."""
+        if not self.require_legal_ack:
+            return None
+        try:
+            ack = await asyncio.to_thread(self.wallet.keys.load_ack)
+        except WalletError as exc:
+            return legal.ack_refusal(None, error=str(exc))
+        return None if legal.ack_is_current(ack) else legal.ack_refusal(ack)
 
     def _public(self, receipt: dict) -> dict:
         out = {k: receipt.get(k) for k in _RECEIPT_PUBLIC}

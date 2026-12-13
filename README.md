@@ -1,5 +1,7 @@
 # runbot-mcp — the official Runbot MCP server
 
+<!-- mcp-name: io.github.runbot-io/runbot-mcp -->
+
 `runbot-mcp` lets an AI assistant (Claude Code, Codex, or any
 [MCP](https://modelcontextprotocol.io) client) research trading strategies on
 Runbot's servers:
@@ -52,6 +54,17 @@ free tool `quanta_legal`
 returns it with its version (`mcp-legal-2026-12-10-interim`), and its short form opens
 the instructions your assistant receives when it connects. This is an interim
 text: a reviewed version will replace it under a new version.
+
+Before your first paid research call, you acknowledge this notice on your machine:
+`runbot-mcp-wallet set-key` prints it and asks you to type `agree`, and
+`runbot-mcp-wallet ack` does the same on its own (if you wrote your key file yourself,
+or when the notice changes version). The acknowledgement and its version are stored
+beside your key (keychain entry `runbot-mcp/x402-wallet-legal-ack`, or
+`<your key file>.legal-ack.json`, mode 600). Without an acknowledgement of the notice
+in force, a paid call is refused on your machine with the notice and that command,
+and nothing is signed; free tools and price quotes never ask. **This is a reminder,
+not a control**: it lives on your machine, and calling the service directly, without
+this plugin's wallet, skips it.
 
 ## Install
 
@@ -116,6 +129,7 @@ the service's price list and asks how you want to pay. It never chooses for you.
    runbot-mcp-wallet set-key --generate   # or: set-key (hidden prompt) to import one
    runbot-mcp-wallet address --full
    ```
+   `set-key` first prints the legal notice and asks you to type `agree` (above).
    (Through uvx: `uvx --from runbot-mcp runbot-mcp-wallet …`.)
    Use a wallet dedicated to this, holding only what you intend to spend.
    **Back up the key** `set-key --generate` created: it lives only in your OS

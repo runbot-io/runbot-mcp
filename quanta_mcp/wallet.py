@@ -30,7 +30,16 @@ The x402 SDK and ``eth_account`` are imported lazily, inside the signing
 call: the hosted MCP endpoint imports ``quanta_mcp.server`` and never signs.
 
 CLI (``runbot-mcp-wallet``): ``set-key`` (hidden prompt; ``--generate`` makes a
-new key), ``address``, ``status``, ``receipts``. A key is never an argument.
+new key), ``ack``, ``address``, ``status``, ``receipts``. A key is never an argument.
+
+**The legal acknowledgement** (#3389 A3): ``set-key`` prints the legal notice
+and stores the key only once the user types the confirmation word; ``ack``
+does the same without touching the key (a key file written by hand, or a new
+notice version). The record ``{version, at}`` is stored beside the key
+(keychain entry ``runbot-mcp/x402-wallet-legal-ack``, or ``<key file>.legal-ack.json``
+mode 600), and a paid research call without an acknowledgement of the notice
+in force is refused locally (:mod:`quanta_mcp.research`). A reminder, not a
+control: anything that skips this CLI skips it.
 """
 
 from __future__ import annotations
@@ -60,6 +69,11 @@ KEYRING_SERVICE = "runbot-mcp"
 #: Where a pre-1.0 ``quanta-mcp`` stored the key: still read, never written.
 LEGACY_KEYRING_SERVICE = "quanta-mcp"
 KEYRING_USER = "x402-wallet"
+#: Beside the key in the keychain: the user's acknowledgement of the legal
+#: notice (#3389 A3), ``{"version", "at"}`` as JSON. Not a secret.
+KEYRING_ACK_USER = "x402-wallet-legal-ack"
+#: Beside a key FILE: ``<key file>`` + this suffix, mode 600 like the key.
+ACK_FILE_SUFFIX = ".legal-ack.json"
 
 _ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 _KEY_RE = re.compile(r"^(0x)?[0-9a-fA-F]{64}$")
@@ -278,6 +292,54 @@ class KeyStore:
             raise WalletError(f"the wallet key in {self.where()} is not a 32-byte hex private key")
         return key
 
+    # ------------------------------------------- legal acknowledgement (A3)
+    def ack_where(self) -> str:
+        if self.key_file is not None:
+            return f"file {self._ack_file()}"
+        return f"OS keychain ({KEYRING_SERVICE}/{KEYRING_ACK_USER})"
+
+    def _ack_file(self) -> Path:
+        assert self.key_file is not None
+        return self.key_file.with_name(self.key_file.name + ACK_FILE_SUFFIX)
+
+    def load_ack(self) -> Optional[dict]:
+        """The stored acknowledgement, ``None`` when there is none or it is not
+        a JSON object. Raises :class:`WalletError` when the store cannot be
+        read at all (a keychain error, an unreadable file)."""
+        if self.key_file is not None:
+            try:
+                text = self._ack_file().read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return None
+            except OSError as exc:
+                raise WalletError(f"{self._ack_file()} cannot be read ({type(exc).__name__})") from None
+        else:
+            kr = self._kr()
+            try:
+                text = kr.get_password(KEYRING_SERVICE, KEYRING_ACK_USER)
+            except Exception as exc:  # noqa: BLE001 — keyring raises per-backend types; reported, never hidden
+                raise WalletError(f"the OS keychain cannot be read ({type(exc).__name__})") from None
+            if not text:
+                return None
+        try:
+            ack = json.loads(text)
+        except ValueError:
+            return None
+        return ack if isinstance(ack, dict) else None
+
+    def store_ack(self, record: dict) -> None:
+        text = json.dumps(record, sort_keys=True)
+        if self.key_file is not None:
+            self.key_file.parent.mkdir(parents=True, exist_ok=True)
+            write_private(self._ack_file(), text + "\n", prefix=".legal-ack-")
+            return
+        kr = self._kr()
+        try:
+            kr.set_password(KEYRING_SERVICE, KEYRING_ACK_USER, text)
+        except Exception as exc:  # noqa: BLE001 — keyring raises per-backend types; reported, never hidden
+            raise WalletError(f"the OS keychain cannot be written ({type(exc).__name__}); on a machine without "
+                              "one, set RUNBOT_WALLET_KEY_FILE to a mode-600 file") from None
+
     def store(self, key: str) -> None:
         key = key.strip()
         if not _KEY_RE.fullmatch(key):
@@ -463,6 +525,39 @@ def _console_never_crashes() -> None:
                 pass
 
 
+def _confirm_notice() -> bool:
+    """Print the full legal notice and read the confirmation word (#3389 A3).
+    No terminal input (EOF) is a refusal."""
+    from quanta_mcp import legal
+    print(f"LEGAL NOTICE ({legal.NOTICE_VERSION})\n\n{legal.notice_full('en')}\n")
+    try:
+        typed = input(legal.ACK_PROMPT)
+    except EOFError:
+        typed = ""
+    return legal.ack_confirmed(typed)
+
+
+def _now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _store_ack(keys: KeyStore) -> str:
+    from quanta_mcp import legal
+    keys.store_ack(legal.ack_record(_now_iso()))
+    return f"legal notice {legal.NOTICE_VERSION} acknowledged (stored in {keys.ack_where()})"
+
+
+def _ack_view(keys: KeyStore) -> dict:
+    from quanta_mcp import legal
+    try:
+        ack = keys.load_ack()
+    except WalletError as exc:
+        return {"current": False, "error": str(exc), "notice_version": legal.NOTICE_VERSION}
+    return {"current": legal.ack_is_current(ack), "acknowledged_version": legal.ack_version(ack),
+            "at": ack.get("at") if ack else None, "notice_version": legal.NOTICE_VERSION,
+            "stored_in": keys.ack_where()}
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     from quanta_mcp.limits import Budget, Limits, LimitsConfigError, networks_for
     from quanta_mcp.receipts import ReceiptError, ReceiptStore, default_dir
@@ -471,6 +566,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     sk = sub.add_parser("set-key", help="store the wallet key (hidden prompt; never an argument)")
     sk.add_argument("--generate", action="store_true", help="create a NEW key instead of typing one")
+    sub.add_parser("ack", help="read the legal notice and acknowledge it (needed before a paid call)")
     ad = sub.add_parser("address", help="the wallet's address (to fund it)")
     ad.add_argument("--full", action="store_true", help="print the whole address")
     sub.add_parser("status", help="where the key is, the limits and what was spent")
@@ -479,6 +575,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     _console_never_crashes()
     keys = KeyStore.from_env()
     try:
+        if args.cmd in ("set-key", "ack") and not _confirm_notice():
+            from quanta_mcp.legal import ACK_WORD
+            print(f'runbot-mcp-wallet: not confirmed (type "{ACK_WORD}"): nothing was stored', file=sys.stderr)
+            return 2
+        if args.cmd == "ack":
+            print(_store_ack(keys))
+            return 0
         if args.cmd == "set-key":
             if args.generate:
                 from eth_account import Account
@@ -488,6 +591,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             keys.store(key)
             del key
             print(f"stored in {keys.where()}; address {_short(Wallet(keys).address())}")
+            print(_store_ack(keys))
             if args.generate:
                 print(backup_line(keys))
             return 0
@@ -499,7 +603,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.cmd == "status":
             limits = Limits.from_env()
             budget = Budget(limits, store.spent_since, settled_since=store.settled_since)
-            print(json.dumps({"key": keys.where(), "receipts": str(store.dir), **budget.view(),
+            print(json.dumps({"key": keys.where(), "legal_ack": _ack_view(keys), "receipts": str(store.dir),
+                              **budget.view(),
                               "networks": networks_for(limits), "settings_read_from": SETTINGS_NOTE}, indent=2))
             return 0
         receipts = store.all()

@@ -51,12 +51,13 @@ USER_AGENT = f"runbot-mcp/{__version__}"
 #: Fixed sentences per failure code: what a caller (and the model behind it) sees.
 MESSAGES = {
     "unauthorized": "The Quanta token was refused (revoked, suspended, expired or wrong). Ask the user for a new grant.",
-    "rate_limited": "Too many requests to Quanta. Wait a minute and retry.",
-    # #3041: the per-grant limits on calls OPEN at once (long calls hold a slot until they return).
-    "inflight_limit": ("Too many Quanta calls are open at once for this grant. Wait for one to return "
-                       "(or retry after retry_after seconds)."),
-    "stream_limit": ("Too many Quanta streams are open at once for this grant. Wait for one to return "
-                     "(or retry after retry_after seconds)."),
+    # #2953: never a fixed delay — DoorError appends the door's own retry_after (in seconds) when it sent one.
+    "rate_limited": "Too many requests to Quanta: this user's request budget is spent.",
+    # #3041: the limits on calls OPEN at once (long calls hold a slot until they return); since
+    # #3138 they count per USER, across all of the user's grants.
+    "inflight_limit": "Too many Quanta calls are open at once for this user. Wait for one to return.",
+    "stream_limit": "Too many Quanta streams are open at once for this user. Wait for one to return.",
+    "wait_limit": "Too many Quanta waits are open at once for this user. Wait for one to return.",
     "too_large": "The request is too large for Quanta.",
     "unavailable": "Quanta is temporarily unavailable. Retry later.",
     "unreachable": "Quanta could not be reached.",
@@ -80,12 +81,18 @@ _LIMIT_REASONS = frozenset({"rate_limited", "inflight_limit", "stream_limit", "w
 
 
 class DoorError(Exception):
-    """A failed call: ``code`` + a fixed ``message`` (never server text)."""
+    """A failed call: ``code`` + a fixed ``message`` (never server text).
+
+    #2953: a limit refusal's message ends with the delay ``retry_after`` says
+    (our integer, never server text), so the sentence never contradicts it."""
 
     def __init__(self, code: str, retry_after: Optional[int] = None):
         super().__init__(code)
         self.code = code
         self.message = MESSAGES.get(code, MESSAGES["rpc_error"])
+        if code in _LIMIT_REASONS:
+            self.message += (f" Retry in {retry_after} second{'' if retry_after == 1 else 's'}."
+                             if retry_after is not None else " Retry later.")
         self.retry_after = retry_after
 
     def as_result(self) -> dict:
@@ -219,7 +226,7 @@ class A2AClient:
             try:
                 err = response.json().get("error")
                 data = err.get("data") if isinstance(err, dict) else None
-            except (ValueError, AttributeError):
+            except (ValueError, AttributeError, httpx.StreamError):  # #3277: an unread stream = no reason
                 pass
             data = data if isinstance(data, dict) else {}
             reason = data.get("reason")
@@ -274,6 +281,9 @@ class A2AClient:
                                        content=json.dumps(self._body("SendStreamingMessage", params)),
                                        headers=self._headers()) as r:
                     if r.status_code != 200:
+                        # #3277: read the refusal's body first — a 429 names its limit in
+                        # it, and reading an unread stream raised httpx's ResponseNotRead.
+                        await r.aread()
                         raise self._status_error(r)
                     if r.headers.get("content-type", "").startswith("application/json"):
                         # The door refused before any stream (e.g. a message on a

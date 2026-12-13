@@ -15,3 +15,11 @@ def token_file(tmp_path):
     p.write_text(TOKEN + "\n")
     os.chmod(p, 0o600)
     return p
+
+
+@pytest.fixture(autouse=True)
+def _legal_ack_assumed(monkeypatch):
+    """#3389 A3: the local legal acknowledgement is tested in test_legal_ack.py,
+    which turns it back on; every other test pays as an acknowledged user."""
+    from quanta_mcp.research import ResearchDoor
+    monkeypatch.setattr(ResearchDoor, "require_legal_ack", False)

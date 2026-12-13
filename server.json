@@ -1,0 +1,70 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.runbot-io/runbot-mcp",
+  "title": "Runbot",
+  "description": "Trading-strategy research: backtests, optimisation, an expert. Paid per call in x402 USDC on Base.",
+  "version": "1.0.9",
+  "websiteUrl": "https://github.com/runbot-io/runbot-mcp",
+  "repository": {
+    "url": "https://github.com/runbot-io/runbot-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "runbot-mcp",
+      "version": "1.0.9",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "RUNBOT_RESEARCH_URL",
+          "description": "The research service (https://). Set alone, the plugin runs research-only.",
+          "isRequired": true,
+          "default": "https://mcp.runbot.io"
+        },
+        {
+          "name": "RUNBOT_WALLET_RPC_URL",
+          "description": "Optional Base RPC (e.g. https://mainnet.base.org): shows your USDC balance, allows gas-sponsored permits."
+        },
+        {
+          "name": "RUNBOT_PARTNER_DOC_URL",
+          "description": "A partner's guide for paying with credits instead of x402."
+        },
+        {
+          "name": "RUNBOT_WALLET_LIMIT_PER_CALL_USD",
+          "description": "The most one payment may be. No limit by default."
+        },
+        {
+          "name": "RUNBOT_WALLET_LIMIT_PER_SESSION_USD",
+          "description": "Spending limit per plugin process. No limit by default."
+        },
+        {
+          "name": "RUNBOT_WALLET_LIMIT_PER_DAY_USD",
+          "description": "Spending limit over the last 24 h, rolling, across sessions. No limit by default."
+        },
+        {
+          "name": "RUNBOT_WALLET_MAX_VALIDITY_S",
+          "description": "The longest a payment authorisation may stay valid. Default: the service's maxTimeoutSeconds."
+        },
+        {
+          "name": "RUNBOT_WALLET_TESTNET_ONLY",
+          "description": "true refuses Base mainnet (real USDC).",
+          "default": "false",
+          "choices": ["true", "false"]
+        },
+        {
+          "name": "RUNBOT_WALLET_KEY_FILE",
+          "description": "An explicit wallet key file (mode 600) on a machine with no OS keychain: a path, never the key."
+        },
+        {
+          "name": "RUNBOT_WALLET_RECEIPTS_DIR",
+          "description": "Where payment receipts are written. Default: ~/.local/share/runbot-mcp/receipts."
+        }
+      ]
+    }
+  ]
+}

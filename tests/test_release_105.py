@@ -49,10 +49,11 @@ def _key_file(tmp_path):
 def test_generate_prints_a_backup_line_and_never_the_key(env, tmp_path, capsys):
     key_path = tmp_path / "new.key"
     env.setenv("RUNBOT_WALLET_KEY_FILE", str(key_path))
+    env.setattr("builtins.input", lambda prompt: "agree")  # #3389 A3: the legal notice is acknowledged
     assert wallet.main(["set-key", "--generate"]) == 0
     out = capsys.readouterr().out
-    stored, backup = out.splitlines()
-    assert stored.startswith("stored in file ")
+    stored, acked, backup = out.splitlines()[-3:]
+    assert stored.startswith("stored in file ") and acked.startswith("legal notice ")
     assert backup.startswith("BACK UP THIS KEY NOW: ") and str(key_path) in backup
     assert "Losing the key loses the funds" in backup
     key = key_path.read_text().strip().removeprefix("0x")
@@ -69,6 +70,7 @@ def test_an_imported_key_gets_no_backup_line(env, tmp_path, capsys, monkeypatch)
     key_path = tmp_path / "imported.key"
     env.setenv("RUNBOT_WALLET_KEY_FILE", str(key_path))
     monkeypatch.setattr(wallet.getpass, "getpass", lambda prompt: Account.create().key.hex())
+    monkeypatch.setattr("builtins.input", lambda prompt: "agree")
     assert wallet.main(["set-key"]) == 0
     assert "BACK UP" not in capsys.readouterr().out
 

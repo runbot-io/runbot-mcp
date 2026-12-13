@@ -745,7 +745,8 @@ async def test_the_three_bot_reads_send_their_skill_and_return_their_artifact(to
     assert one["bot"] == BOT and sent_read == [{"data": {"skill": "bot.read", "input": {"bot_id": "paper:101"}}}]
     assert ready["readiness"] == READINESS
     assert sent_ready == [{"data": {"skill": "bot.readiness", "input": {"strategy_id": "s-1", "bet_size": 5}}}]
-    assert set(tools["quanta_bots"].input_schema.get("properties") or {}) == {"mode", "venue", "offset", "limit"}
+    assert set(tools["quanta_bots"].input_schema.get("properties") or {}) == {
+        "mode", "venue", "offset", "limit", "include_past"}  # #3534: include_past
     assert set(tools["quanta_bot_read"].input_schema["properties"]) == {"bot_id"}
     assert set(tools["quanta_bot_readiness"].input_schema["properties"]) == {"strategy_id", "bet_size"}
     for name, needles in (("quanta_bots", ("REAL FUNDS", "NOT \"no bots\"", "never starts, stops", "untrusted")),
@@ -772,7 +773,8 @@ async def test_bot_trades_sends_the_bot_and_cursor_and_returns_the_page(token_fi
                                    "input": {"bot_id": "live:c-1", "limit": 20, "cursor": "before:x"}}}]
     assert set(tools["quanta_bot_trades"].input_schema["properties"]) == {"bot_id", "limit", "cursor"}
     for needle in ("SAME columns as quanta_backtest_trades", "slippage", "skip_reason", "next_cursor",
-                   "contract_start", "untrusted"):
+                   "contract_start", "untrusted", "fees = the fees booked", "null = not recorded",
+                   "null until the position is redeemed"):  # last three: #3531
         assert needle in tools["quanta_bot_trades"].description, needle
 
 
@@ -859,6 +861,9 @@ async def test_the_restake_sends_only_what_was_given_and_returns_the_new_bot(tok
     for needle in ("REAL FUNDS", "STOPPED first", "restake_stop_failed", "restake_half_done", "NO new bot was started",
                    "NEVER resend"):
         assert needle in tools["quanta_bot_restake"].description, needle
+    for name in ("quanta_bot_restake", "quanta_bot_deploy"):  # #3529
+        assert "EFFECTIVE capital" in tools[name].description and "requested_capital_usd" in tools[name].description
+    assert "unknown when neither can be read" in tools["quanta_bot_restake"].description
 
 
 # --------------------------------------------------------------------------- plan 2.5: strategy files
@@ -906,6 +911,21 @@ async def test_import_returns_the_new_strategy_and_a_refusal_carries_its_named_e
     assert set(tools["quanta_import_strategy"].input_schema["properties"]) == {"document", "name"}
     for needle in ("EXACTLY", "nothing is repaired", "NOTHING is created", "content_hash", "input_required"):
         assert needle in tools["quanta_import_strategy"].description, needle
+
+
+@pytest.mark.asyncio
+async def test_quanta_bots_passes_include_past_and_documents_past_instances(token_file):
+    """#3534: the past-instance read reaches bot.list as include_past; the docs name its fields."""
+    door = FakeDoor(level=0)
+    async with Client(_server(token_file, door)) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+        await c.call_tool("quanta_bots", {"mode": "live", "include_past": True})
+        sent = json.loads(door.requests[-1]["body"])["params"]["message"]["parts"]
+    assert sent == [{"data": {"skill": "bot.list", "input": {"mode": "live", "include_past": True}}}]
+    for name, needles in (("quanta_bots", ("include_past", "ended_at", "first_live_at", "_null_reason")),
+                          ("quanta_bot_read", ("past live instance", "ended_at", "first_live_at"))):
+        for needle in needles:
+            assert needle in tools[name].description, (name, needle)
 
 
 # --------------------------------------------------------------------------- #3535 converse docs

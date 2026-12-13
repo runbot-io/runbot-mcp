@@ -82,6 +82,69 @@ LEGAL_DESCRIPTION = (
     "Show it to the user when they ask about the terms or before their first paid call.")
 
 
+# ------------------------------------------------- local acknowledgement (A3)
+# #3389 A3 (PRD Q8): before a PAID research call, the user has acknowledged the
+# notice in force on THIS machine (``runbot-mcp-wallet set-key`` or ``ack``).
+# A reminder, not a control: it lives on the user's machine, and a key file
+# written by hand, an agent typing the word, or a direct HTTP call skips it.
+# The legal weight is carried by the notice itself (start, quanta_legal).
+
+#: The word the user types to acknowledge the notice.
+ACK_WORD = "agree"
+#: The command that records the acknowledgement alone (key already set).
+ACK_COMMAND = "runbot-mcp-wallet ack"
+#: The question the wallet CLI asks after printing the full notice.
+ACK_PROMPT = (f'Type "{ACK_WORD}" to confirm you have read this notice and checked that using this service is '
+              "legal where you live: ")
+
+
+def ack_confirmed(typed: object) -> bool:
+    """True when ``typed`` is the acknowledgement word (case and surrounding
+    spaces ignored)."""
+    return isinstance(typed, str) and typed.strip().lower() == ACK_WORD
+
+
+def ack_record(at: str) -> dict:
+    """What is stored beside the key: the version acknowledged and when."""
+    return {"version": NOTICE_VERSION, "at": at}
+
+
+def ack_version(ack: object) -> str | None:
+    """The version a stored acknowledgement names, or ``None`` (none, or not
+    readable as one)."""
+    version = ack.get("version") if isinstance(ack, dict) else None
+    return version if isinstance(version, str) and version else None
+
+
+def ack_is_current(ack: object) -> bool:
+    """True when ``ack`` acknowledges :data:`NOTICE_VERSION`."""
+    return ack_version(ack) == NOTICE_VERSION
+
+
+def ack_refusal(ack: object, *, error: str | None = None) -> dict:
+    """The local refusal of a paid call without a current acknowledgement.
+    Carries the full notice; nothing was signed. ``error``: why the stored
+    acknowledgement could not be read, when it could not."""
+    old = ack_version(ack)
+    if error:
+        why = f"The local acknowledgement of the legal notice cannot be read ({error})."
+    elif old:
+        why = (f"The user acknowledged the legal notice {old}; the notice in force is now {NOTICE_VERSION} "
+               "and has not been acknowledged.")
+    else:
+        why = f"The user has not acknowledged the legal notice {NOTICE_VERSION} on this machine."
+    return {
+        "error": "legal_ack_required",
+        "signed": False,
+        "message": (f"{why} Paid research calls need it. Show the notice below to the user; the USER runs "
+                    f"`{ACK_COMMAND}` in a terminal (it prints the notice and asks them to type \"{ACK_WORD}\"), "
+                    "then call again. Nothing was signed and nothing was paid."),
+        "ack_command": ACK_COMMAND,
+        "acknowledged_version": old,
+        "notice": notice_view("en"),
+    }
+
+
 def register(server) -> None:
     """Add the free ``quanta_legal`` tool to an MCP server."""
 
@@ -91,10 +154,18 @@ def register(server) -> None:
 
 
 __all__ = [
+    "ACK_COMMAND",
+    "ACK_PROMPT",
+    "ACK_WORD",
     "INSTRUCTIONS_PREFIX",
     "LANGS",
     "NOTICE_VERSION",
     "PLACEHOLDER_MARKER",
+    "ack_confirmed",
+    "ack_is_current",
+    "ack_record",
+    "ack_refusal",
+    "ack_version",
     "notice_full",
     "notice_short",
     "notice_view",
