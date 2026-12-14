@@ -147,8 +147,9 @@ def ack_refusal(ack: object, *, error: str | None = None) -> dict:
 
 def register(server) -> None:
     """Add the free ``quanta_legal`` tool to an MCP server."""
+    from quanta_mcp.annotations import LOCAL_READ  # #3695 n10
 
-    @server.tool(description=LEGAL_DESCRIPTION)
+    @server.tool(description=LEGAL_DESCRIPTION, annotations=LOCAL_READ)
     async def quanta_legal(lang: str = "en") -> dict:
         return notice_view(lang)
 

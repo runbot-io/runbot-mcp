@@ -1,6 +1,7 @@
 """The runbot-mcp server (stdio) — #2897 P1 PR-C.
 
-Configuration by ENVIRONMENT only (never argv, never a tool argument). Every
+Configuration by ENVIRONMENT only (never a tool argument; the only arguments
+are ``--help`` and ``--version``, #3695 n2). Every
 ``RUNBOT_*`` name also accepts its pre-1.0 ``QUANTA_*`` spelling
 (:mod:`quanta_mcp.settings`):
 
@@ -63,7 +64,7 @@ except ImportError:  # mcp 1.x (the backend's lock: the hosted endpoint, P4-C) �
 
 from mcp.types import CallToolResult  # both SDK majors (2.x re-exports mcp_types)
 
-from quanta_mcp import guide, legal
+from quanta_mcp import __version__, guide, legal
 from quanta_mcp.client import A2AClient, ConfigError, DoorConfig, DoorError, TaskView, _utcnow, user_message
 
 #: #3389 A1: the legal notice comes first, in both modes (prepended: the rest is unchanged).
@@ -750,6 +751,21 @@ def strategy_file_text(document: Any) -> Any:
     return document
 
 
+#: #3695 n1: the name and version in the MCP ``serverInfo`` (the brand of the package and its tools' maker).
+SERVER_NAME = "runbot"
+
+
+def new_server(instructions_text: str) -> MCPServer:
+    """An ``MCPServer`` whose ``serverInfo`` carries :data:`SERVER_NAME` and the
+    package version (#3695 n1). The 1.x SDK takes no ``version`` argument: its
+    low-level server reads the attribute set here."""
+    if SDK_MAJOR >= 2:
+        return MCPServer(SERVER_NAME, instructions=instructions_text, version=__version__)
+    server = MCPServer(SERVER_NAME, instructions=instructions_text)
+    server._mcp_server.version = __version__
+    return server
+
+
 def build_server(client: A2AClient, *, clock: Callable[[], datetime] = _utcnow,
                  monotonic: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
@@ -765,7 +781,7 @@ def build_server(client: A2AClient, *, clock: Callable[[], datetime] = _utcnow,
     ``limits`` (#2953) — ``{inflight, rpm, burst}``: the hosted door passes the
     per-user limits it enforces, so the instructions state the real numbers;
     the stdio bridge passes nothing and the instructions name the limits only."""
-    server = MCPServer("quanta", instructions=instructions(limits))
+    server = new_server(instructions(limits))
     legal.register(server)  # #3389 A1: the free legal notice
     guide.register(server)  # #3389 C1: the free method guide, every section
 
@@ -1178,14 +1194,40 @@ NOTHING_CONFIGURED = (
 def build_research_server(research: Any) -> MCPServer:
     """Research-only mode: the research tools and the free start / tour, no
     account tool, no token anywhere."""
-    server = MCPServer("quanta", instructions=RESEARCH_ONLY_INSTRUCTIONS)
+    server = new_server(RESEARCH_ONLY_INSTRUCTIONS)
     legal.register(server)  # #3389 A1: the free legal notice
     guide.register(server, research_only=True)  # #3389 C1: no account-only section
     research.register(server, research_only=True)
     return server
 
 
-def main() -> int:
+USAGE = f"""usage: runbot-mcp [--help | --version]
+
+runbot-mcp {__version__} — the official Runbot MCP server (stdio). Your MCP client
+(Claude Code, Claude Desktop, Codex...) starts it; you do not run it by hand.
+
+It is configured by environment variables only:
+  RUNBOT_RESEARCH_URL      Runbot research, no account: https://mcp.runbot.io
+  RUNBOT_WALLET_RPC_URL    optional Base RPC, to show your wallet's USDC balance
+  RUNBOT_A2A_URL + RUNBOT_A2A_TOKEN_FILE   a partner account (optional)
+Spending limits: RUNBOT_WALLET_LIMIT_PER_CALL_USD, _PER_SESSION_USD, _PER_DAY_USD
+(no limit by default). The wallet key: runbot-mcp-wallet --help.
+Documentation: https://github.com/runbot-io/runbot-mcp
+"""
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    # #3695 n2: --help / --version answer before any configuration is read.
+    args = sys.argv[1:] if argv is None else argv
+    if args:
+        if args == ["--version"] or args == ["-V"]:
+            print(f"runbot-mcp {__version__}")
+            return 0
+        if args == ["--help"] or args == ["-h"]:
+            print(USAGE, end="")
+            return 0
+        print(f"runbot-mcp: unknown arguments {' '.join(args)!r}\n{USAGE}", end="", file=sys.stderr)
+        return 2
     # httpx logs each request URL at INFO on stderr: noise in the client's log
     # (never the token — it is a header — but nothing a user needs).
     logging.getLogger("httpx").setLevel(logging.WARNING)

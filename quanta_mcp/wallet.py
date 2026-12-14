@@ -610,10 +610,12 @@ def _ack_view(keys: KeyStore) -> dict:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    from quanta_mcp import __version__
     from quanta_mcp.limits import Budget, Limits, LimitsConfigError, networks_for
     from quanta_mcp.receipts import ReceiptError, ReceiptStore, default_dir
 
     parser = argparse.ArgumentParser(prog="runbot-mcp-wallet", description="The runbot-mcp x402 wallet.")
+    parser.add_argument("--version", "-V", action="version", version=f"runbot-mcp-wallet {__version__}")  # #3695 n2
     sub = parser.add_subparsers(dest="cmd", required=True)
     sk = sub.add_parser("set-key", help="store the wallet key (hidden prompt; never an argument)")
     sk.add_argument("--generate", action="store_true", help="create a NEW key instead of typing one")

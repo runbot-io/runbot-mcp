@@ -2,41 +2,87 @@
 #
 # pyproject.toml declares RANGES (mcp>=1.29.1,<2.4 — both SDK majors, because
 # Runbot's hosted endpoint runs these same tools on the 1.x SDK). This file pins
-# the 2.x stack the suite runs on (mcp 2.3.0), so an install does not float onto
-# releases nobody tested:
+# EVERY package a default install pulls in (the MCP SDK, the x402 signer and its
+# Ethereum stack, the OS keychain) on the 2.x stack the suite runs on
+# (mcp 2.3.0), so an install does not float onto releases nobody tested.
+# uvx and pipx read it only when you pass it (README "Install", #3695 m20):
 #
-#     pip install -c constraints.txt -e '.[wallet]'
+#     uvx --constraints constraints.txt runbot-mcp
+#     pipx install runbot-mcp --pip-args="--constraint constraints.txt"
+#     pip install -c constraints.txt -e '.[test]'
 #
-# Resolved on Python 3.12 (Linux) from `pip install . mcp==2.3.0`, then
-# `pip freeze --exclude runbot-mcp`. Windows adds pywin32 (unpinned here).
+# Resolved on Python 3.12 (Linux) from `pip install . mcp==2.3.0 -c <the
+# previous constraints.txt>`, then `pip freeze --exclude runbot-mcp`.
+# Windows adds pywin32-ctypes (keyring), unpinned here; jeepney and
+# SecretStorage serve the Linux keychain only.
+aiohappyeyeballs==2.7.1
+aiohttp==3.14.5
+aiosignal==1.4.0
 annotated-types==0.8.0
 anyio==4.16.0
 attrs==26.1.0
+bitarray==3.12.5
 certifi==2026.10.23
 cffi==2.1.1
+charset-normalizer==3.5.3
+ckzg==2.1.8
 click==8.5.1
 cryptography==50.0.2
+cytoolz==1.2.0
+eth-account==0.14.0
+eth-hash==0.8.0
+eth-keyfile==0.10.0
+eth-keys==0.8.0
+eth-rlp==3.0.0
+eth-typing==6.0.0
+eth-utils==6.0.0
+eth_abi==6.0.0
+frozenlist==1.8.0
 h11==0.16.0
+hexbytes==2.0.0
 httpcore==1.0.9
 httpcore2==2.16.2
 httpx==0.28.1
 httpx2==2.16.2
 idna==3.20
+jaraco.classes==3.4.0
+jaraco.context==6.1.2
+jaraco.functools==4.6.0
+jeepney==0.9.0
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
+keyring==25.7.0
 mcp==2.3.0
 mcp-types==2.3.0
+more-itertools==11.2.1
+multidict==7.2.1
+nest-asyncio==1.6.0
 opentelemetry-api==1.45.2
+parsimonious==0.10.0
+propcache==0.5.4
+py-ecc==8.0.0
 pycparser==3.12
+pycryptodome==3.24.1
 pydantic==2.14.4
 pydantic_core==2.50.5
 PyJWT==2.15.1
 python-multipart==0.0.34
+pyunormalize==18.0.0
 referencing==0.37.0
+regex==2026.12.10
+requests==2.34.2
+rlp==5.0.0
 rpds-py==2026.9.1
+SecretStorage==3.5.0
 sse-starlette==3.7.0
 starlette==1.10.0
+toolz==1.2.0
 truststore==0.10.5
 typing-inspection==0.4.5
 typing_extensions==4.16.0
+urllib3==2.8.0
 uvicorn==0.54.0
+web3==8.0.0
+websockets==17.4
+x402==2.15.0
+yarl==1.25.1

@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 import pytest
+from conftest import SIGNER_MISSING, SIGNER_SKIP_REASON
 from eth_account import Account
 from fake_research import (
     JOB_ID,
@@ -382,7 +383,8 @@ async def test_upto_ceiling_above_the_limit_is_refused_whatever_the_estimate(tmp
 
 
 async def test_a_signed_amount_above_the_approved_one_is_never_sent(tmp_path, key_file, monkeypatch):
-    from x402.mechanisms.evm.exact import ExactEvmClientScheme
+    exact = pytest.importorskip("x402.mechanisms.evm.exact", reason=SIGNER_SKIP_REASON)  # #3695 n9
+    ExactEvmClientScheme = exact.ExactEvmClientScheme
     real = ExactEvmClientScheme.create_payment_payload
 
     def inflated(self, requirements, extensions=None):
@@ -494,6 +496,7 @@ def test_the_key_file_store_writes_mode_600(tmp_path, key_hex):
 
 # --------------------------------------------------------------- the server.py hook
 
+@pytest.mark.skipif(SIGNER_MISSING, reason=SIGNER_SKIP_REASON)  # #3695 n9: the skip cannot cross the MCP server
 async def test_the_research_tools_register_on_the_stdio_server(tmp_path, key_file, token_file):
     from fake_door import FakeDoor
     from quanta_mcp.client import A2AClient, DoorConfig

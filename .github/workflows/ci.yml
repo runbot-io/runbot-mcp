@@ -20,7 +20,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python: ["3.10", "3.11", "3.12"]
+        # #3695 n7: every Python the classifiers name.
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         sdk: ["2.x"]
         include:
           # The package also runs on the 1.x SDK (Runbot's hosted endpoint).

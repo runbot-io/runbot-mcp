@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.0.11
+
+Docs, method guide and agent UX (research MCP audit of 2026-12-13, lot P2).
+
+- The README says where the plugin runs: Claude Code or Claude Desktop on a computer, not claude.ai on the
+  web. It has a Claude Desktop configuration block to copy, and now describes 1.0.10: `set-key --replace`, the
+  optional `max_usd` (no default ceiling), `ack` and `set-key` in a terminal, and the `exact` scheme only.
+- The strategy expert (`expert.ask`) is marked "coming" in the README, `server.json` and `REGISTRY.md`: the
+  public service has not opened it yet.
+- The rule on live trading is written in the README's "Going live" and in both guides: creating and deploying a
+  live trading bot is not available to residents of regulated countries such as France.
+- A paid result read through `quanta_research_job` (and a paid answer that carries a result) has
+  `past_results_note`: results on past data; past results do not predict future results.
+- Every refusal the plugin answers on your machine carries `code` (the field the service's refusals use) beside
+  `error` (same value, kept). The call, job and pay tool descriptions say how a failure reads.
+- A queued or running job carries `poll_after_s` (10 s; 30 s for `optimize.run`), and the descriptions say it.
+- The `quanta_research_call` description gives an input example (`{"strategy": <file>, "start", "end"}`) and
+  points at `quanta_start` and `quanta_tour` instead of an HTTP route the plugin cannot reach.
+- The method guide (English and French): the optimisation length is any `duration_secs` from 120 to 3600, as
+  the service sells it (the account app offers 120, 300, 900 or 3600). Lines that read close to a
+  recommendation were reworded as method. A guide line can carry an account flag: a research-only server
+  leaves it out (the strategy id in the app).
+- `runbot-mcp --version` and `--help` answer without any setting (exit 0); any other argument is refused with
+  the usage. `runbot-mcp-wallet --version` too. The MCP `serverInfo` is `runbot` with the package version
+  (was `quanta`, no version).
+- Tool annotations: the free tools are `readOnlyHint: true`; `quanta_research_call` and `quanta_research_pay`,
+  which may sign a payment, are not.
+- `payment_choice.user_message` speaks to the user ("you can set one") and names the network the service
+  charges on (Base mainnet on the production service) instead of offering both.
+- `constraints.txt` now pins every package of a default install, the x402 signer's stack and the keychain
+  included (before: the MCP SDK's only). The README documents a pinned install with uvx, pipx or pip.
+- Python 3.14: in the classifiers and in CI, with 3.13.
+- Tests: in an interpreter without the x402 signer, the tests that sign are skipped with the reason instead of
+  failing.
+
 ## 1.0.10
 
 Payment safety and the wallet (research MCP audit of 2026-12-13).

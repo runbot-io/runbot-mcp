@@ -28,7 +28,7 @@ so a tool added to the server without a row below fails the suite.
 | `quanta_tour` | free | How to write a valid strategy file: markets, indicator catalogue, strategy schema, a showcase backtest. |
 | `quanta_legal` | free | The legal notice and its version. |
 | `quanta_guide` | free | An optional method guide for building, validating and reporting a strategy. |
-| `quanta_research_call` | per skill | Runs one research skill. Free: `strategy.validate`, `markets.read`. Paid per call: `backtest.run`, `backtest.what_if`, `optimize.run`, `expert.ask`. |
+| `quanta_research_call` | per skill | Runs one research skill. Free: `strategy.validate`, `markets.read`. Paid per call: `backtest.run`, `backtest.what_if`, `optimize.run`; `expert.ask` is coming (not open yet on the public service). |
 | `quanta_research_job` | free | Reads a research job: its state, result and payment receipt. |
 | `quanta_research_pay` | paid | Pays again for a job whose result was withheld (its first settle was refused). |
 | `quanta_wallet_status` | free | The local wallet settings, limits and what was spent. Never the key. |

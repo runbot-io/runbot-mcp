@@ -2,14 +2,19 @@
 
 <!-- mcp-name: io.github.runbot-io/runbot-mcp -->
 
-`runbot-mcp` lets an AI assistant (Claude Code, Codex, or any
+> **Where it runs:** it needs Claude Code or Claude Desktop on a computer (or another
+> MCP client that starts local programs, such as Codex), not claude.ai on the web. It is a
+> program on your machine, next to your wallet key.
+
+`runbot-mcp` lets an AI assistant (Claude Code, Claude Desktop, Codex, or any
 [MCP](https://modelcontextprotocol.io) client) research trading strategies on
 Runbot's servers:
 
 - **check** a strategy file against the engine's rules;
 - **backtest** it over a past period, or test a change without saving anything (what-if);
 - **optimise** its parameters (up to five variants to compare; nothing is applied);
-- **ask the strategy expert**, an AI that explains, reviews or drafts strategies.
+- **ask the strategy expert** (coming: not open yet on the public service), an AI that
+  explains, reviews or drafts strategies.
 
 Your assistant writes or edits the strategy itself, from the schema and catalogue
 the free `tour` returns.
@@ -58,7 +63,8 @@ text: a reviewed version will replace it under a new version.
 Before your first paid research call, you acknowledge this notice on your machine:
 `runbot-mcp-wallet set-key` prints it and asks you to type `agree`, and
 `runbot-mcp-wallet ack` does the same on its own (if you wrote your key file yourself,
-or when the notice changes version). The acknowledgement and its version are stored
+or when the notice changes version). Both must be run **in a terminal**: an answer piped
+in (`echo agree | …`) is refused. The acknowledgement and its version are stored
 beside your key (keychain entry `runbot-mcp/x402-wallet-legal-ack`, or
 `<your key file>.legal-ack.json`, mode 600). Without an acknowledgement of the notice
 in force, a paid call is refused on your machine with the notice and that command,
@@ -89,8 +95,25 @@ pipx install git+https://github.com/runbot-io/runbot-mcp
 ```
 
 The x402 signer and the OS-keychain support are part of the default install.
-`constraints.txt` pins the exact stack the test suite runs on
-(`pip install -c constraints.txt .` from a clone).
+
+**Pinned install (recommended for a wallet).** `pyproject.toml` declares version
+ranges, and `uvx` and `pipx` resolve the newest versions inside them. The plugin holds
+your wallet key, so you may prefer the exact stack the test suite runs on:
+[`constraints.txt`](https://github.com/runbot-io/runbot-mcp/blob/main/constraints.txt)
+pins every package a default install pulls in (the MCP SDK, the x402 signer and its
+Ethereum libraries, the keychain). Download it once, then pass it:
+
+```bash
+uvx --constraints constraints.txt runbot-mcp
+pipx install runbot-mcp --pip-args="--constraint constraints.txt"
+pip install -c constraints.txt runbot-mcp
+```
+
+With uvx, use the file's absolute path in the registration below
+(`-- uvx --constraints /path/to/constraints.txt runbot-mcp`).
+
+`runbot-mcp --version` prints the installed version; `runbot-mcp --help` says how it is
+configured. Neither needs any setting.
 
 ## Register it with your assistant
 
@@ -110,9 +133,33 @@ codex mcp add runbot --env RUNBOT_RESEARCH_URL=https://mcp.runbot.io \
     -- uvx runbot-mcp
 ```
 
+Claude Desktop: open **Settings → Developer → Edit Config** (the file
+`claude_desktop_config.json`), add the `runbot` entry below inside `mcpServers`, save,
+and restart Claude Desktop. If Claude Desktop does not find `uvx`, give its full path
+(`which uvx` on macOS and Linux, `where uvx` on Windows).
+
+```json
+{
+  "mcpServers": {
+    "runbot": {
+      "command": "uvx",
+      "args": ["runbot-mcp"],
+      "env": {
+        "RUNBOT_RESEARCH_URL": "https://mcp.runbot.io",
+        "RUNBOT_WALLET_RPC_URL": "https://mainnet.base.org"
+      }
+    }
+  }
+}
+```
+
+claude.ai on the web cannot start a program on your computer, so it cannot run this
+plugin: use Claude Code or Claude Desktop.
+
 `RUNBOT_WALLET_RPC_URL` is a public Base RPC: it lets `quanta_start` show your
 wallet's USDC balance (any Base RPC works; the plugin can pay without it). With
-pipx, replace everything after `--` by `runbot-mcp`; with the git fallback, by
+pipx, replace everything after `--` by `runbot-mcp` (in Claude Desktop: `"command":
+"runbot-mcp"`, no `args`); with the git fallback, by
 `uvx --from git+https://github.com/runbot-io/runbot-mcp runbot-mcp`.
 Configuration is by environment only: no tool argument and no server answer can
 change it.
@@ -129,8 +176,12 @@ the service's price list and asks how you want to pay. It never chooses for you.
    runbot-mcp-wallet set-key --generate   # or: set-key (hidden prompt) to import one
    runbot-mcp-wallet address --full
    ```
-   `set-key` first prints the legal notice and asks you to type `agree` (above).
-   (Through uvx: `uvx --from runbot-mcp runbot-mcp-wallet …`.)
+   `set-key` first prints the legal notice and asks you to type `agree` (above). Run it
+   in a terminal. (Through uvx: `uvx --from runbot-mcp runbot-mcp-wallet …`.)
+   `set-key` never replaces a key already stored: it prints that key's address and
+   stops. To replace it on purpose, back the old key up first, then run
+   `runbot-mcp-wallet set-key --replace` (the funds on the old address are lost
+   without that backup).
    Use a wallet dedicated to this, holding only what you intend to spend.
    **Back up the key** `set-key --generate` created: it lives only in your OS
    keychain (service `runbot-mcp`, account `x402-wallet`; Keychain Access on macOS,
@@ -144,6 +195,12 @@ the service's price list and asks how you want to pay. It never chooses for you.
 
 Your key never leaves your machine. Only a signed payment authorisation for one call
 is sent, and **it is settled only if the job succeeds**. A failed job costs nothing.
+
+Before paying, your assistant can ask for the price without signing anything
+(`quote_only=true`), show it to you, then pay with `max_usd` set to the price you
+accepted: if the service asks more at payment time, the call is refused
+(`above_max_usd`) and nothing is signed. `max_usd` is optional and there is **no
+default ceiling**: without it, only your own limits (below) apply.
 
 **Option 2 — you do not want to use x402.** You can use prepaid credits through an
 account with a Runbot partner instead. If the plugin is configured with
@@ -170,16 +227,16 @@ enforced on your machine, and a call above it is refused with nothing signed.
 | `RUNBOT_WALLET_TESTNET_ONLY` | `false` | `true` refuses Base mainnet (real USDC) |
 | `RUNBOT_WALLET_KEY_FILE` | — (OS keychain) | an explicit key file (mode 600; on Windows its folder's access rights apply) on a machine with no keychain |
 | `RUNBOT_WALLET_RECEIPTS_DIR` | `$XDG_DATA_HOME/runbot-mcp/receipts`, else `~/.local/share/runbot-mcp/receipts` (the same on Linux, macOS and Windows) | where receipts are written |
-| `RUNBOT_WALLET_RPC_URL` | — | optional Base RPC: lets an `upto` payment carry a gas-sponsored USDC permit, and lets `quanta_start` show your USDC balance |
+| `RUNBOT_WALLET_RPC_URL` | — | optional Base RPC: lets `quanta_start` show your USDC balance |
 
 The plugin pays on the network the service's payment request names: **Base
 mainnet** for the production service, **Base Sepolia** (test USDC) for a test one.
 Only USDC is ever paid, and only on those two networks. Boolean settings take
 exactly `true` or `false`.
 
-For an `upto` call (priced "up to" a ceiling, such as the expert) the limits are
-checked against the ceiling and the plugin signs exactly that ceiling, never more;
-you pay the actual cost, up to it.
+The plugin signs the `exact` x402 scheme only: one authorisation for the exact price
+quoted, never more. (The `upto` scheme, a ceiling with the actual cost settled below
+it, is not signed since 1.0.10: the service offers `exact` only.)
 
 **Renamed from `quanta-mcp`.** Each `RUNBOT_*` setting also accepts its former
 `QUANTA_*` name (`RUNBOT_` wins when both are set), a key stored by `quanta-mcp` in
@@ -213,14 +270,19 @@ never guessed), `quanta_tour` (markets, indicator catalogue, strategy schema),
 and through `quanta_research_call`: `strategy.validate`, `markets.read`.
 
 **Paid per call:** through `quanta_research_call(skill_id, input)` —
-`backtest.run`, `backtest.what_if`, `optimize.run`, `expert.ask`. Prices come from
-the service (`quanta_start`), never from this page. A service that has not opened
-`expert.ask` yet says so ("expert.ask is not open yet on this service") before
-anything is quoted or signed.
+`backtest.run`, `backtest.what_if`, `optimize.run`; `expert.ask` (the strategy expert)
+is **coming**: the public service has not opened it yet and says so ("expert.ask is
+not open yet on this service") before anything is quoted or signed. Prices come from
+the service (`quanta_start`), never from this page.
 
 Around them: `quanta_research_job(job_id)` (a job's state, result and, once settled,
 its transaction and `explorer_url`), `quanta_research_pay(job_id)` (pay again for a withheld result),
 `quanta_wallet_status()` (your settings and what was spent; never the key).
+
+A refusal is an ordinary answer with a `code` field (a refusal made on your machine
+also carries the same value in `error`). A job still queued or running carries
+`poll_after_s`, how long to wait before reading it again. A paid result carries
+`past_results_note`: results on past data; past results do not predict future results.
 
 **How a paid call goes.** The first call answers *402* with the exact price, how
 long it is valid and the expected duration. The plugin checks your settings, signs
@@ -231,7 +293,8 @@ market `markets.read` does not list: nothing is signed or charged.
 
 **Going live.** The research service never trades. A deploy or live request answers
 `live_trading_at_partner` with the partner's link and the steps: the strategy file
-you validated here is the file the partner's app imports.
+you validated here is the file the partner's app imports. Creating and deploying a
+live trading bot is not available to residents of regulated countries such as France.
 
 ## Receipts and your files
 
@@ -274,7 +337,9 @@ python3 -m venv .venv && .venv/bin/pip install -c constraints.txt -e '.[test]'
 .venv/bin/python -m pytest
 ```
 
-The suite runs on both MCP SDK majors (`mcp` 1.x and 2.x). See
+The suite runs on both MCP SDK majors (`mcp` 1.x and 2.x) and on Python 3.10 to 3.14.
+In an interpreter without the x402 signer, the tests that sign are skipped with the
+reason (install the `test` extra to run them). See
 [CONTRIBUTING.md](https://github.com/runbot-io/runbot-mcp/blob/main/CONTRIBUTING.md).
 
 ## License

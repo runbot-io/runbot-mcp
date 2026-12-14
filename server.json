@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.runbot-io/runbot-mcp",
   "title": "Runbot",
-  "description": "Trading-strategy research: backtests, optimisation, an expert. Paid per call in x402 USDC on Base.",
-  "version": "1.0.10",
+  "description": "Strategy research: backtests, optimisation; an expert coming soon. Pay per call, x402 USDC on Base.",
+  "version": "1.0.11",
   "websiteUrl": "https://github.com/runbot-io/runbot-mcp",
   "repository": {
     "url": "https://github.com/runbot-io/runbot-mcp",
@@ -14,7 +14,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "runbot-mcp",
-      "version": "1.0.10",
+      "version": "1.0.11",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -28,7 +28,7 @@
         },
         {
           "name": "RUNBOT_WALLET_RPC_URL",
-          "description": "Optional Base RPC (e.g. https://mainnet.base.org): shows your USDC balance, allows gas-sponsored permits."
+          "description": "Optional Base RPC (e.g. https://mainnet.base.org): quanta_start then shows your wallet's USDC balance."
         },
         {
           "name": "RUNBOT_PARTNER_DOC_URL",

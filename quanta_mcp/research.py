@@ -127,7 +127,10 @@ def funding_line(allow_mainnet: bool, address: Optional[str]) -> str:
     return f"{what}; send it to {address}" if address else f"{what}; create the key first (runbot-mcp-wallet set-key)"
 
 CALL_DESCRIPTION = (
-    "Run one Runbot research skill (GET the list from the service's /research/skills). A paid skill is "
+    "Run one Runbot research skill: quanta_start lists the skills and their prices, quanta_tour's essentials "
+    "give each one's input. Example: quanta_research_call(\"backtest.run\", {\"strategy\": <the strategy file "
+    "as a JSON object>, \"start\": \"2026-09-01\", \"end\": \"2026-11-30\"}), with quote_only=true first; "
+    "strategy.validate takes the same file as {\"document\": <file>} or {\"strategy\": <file>}. A paid skill is "
     "paid per call in USDC with x402 from the USER's own local wallet, within the USER's limits (per call, per "
     "session, per day); a call above a limit is refused locally and nothing is signed. You cannot raise a limit: "
     "only the user can, in the plugin settings. quote_only=true gets the price and the payment requirements of a "
@@ -192,6 +195,27 @@ CALL_DESCRIPTION += (
     "the tour's essentials.paid_tools.optimize_run. Research never trades live: "
     "a deploy or live request answers live_trading_at_partner with the partner's link and the steps to import the "
     "validated strategy file there.")
+
+#: #3695 m3 / m14: how an agent reads a failure and paces its polling.
+FAILURE_SENTENCE = (
+    " A refusal is an ordinary answer, not an MCP error: test its code field. A refusal made on this machine "
+    "carries code and error (the same value, e.g. limit_exceeded, legal_ack_required, above_max_usd); one "
+    "from the service carries code and the HTTP status (400 and above).")
+#: Seconds between two reads of a running job (#3695 m14), by skill; any other: DEFAULT_POLL_AFTER_S.
+POLL_AFTER_S = {"optimize.run": 30}
+DEFAULT_POLL_AFTER_S = 10
+POLL_SENTENCE = (
+    f" Read a queued or running job again no sooner than its poll_after_s ({DEFAULT_POLL_AFTER_S} s, "
+    f"{POLL_AFTER_S['optimize.run']} s for optimize.run, which runs duration_secs / speed seconds).")
+#: #3695 m15: carried by every paid result the plugin returns.
+PAST_RESULTS_NOTE = ("Results on past data: past results do not predict future results. This is research, not "
+                     "investment advice.")
+#: Skills whose answer is not a result on past data (no note).
+FREE_SKILLS = frozenset({"strategy.validate", "markets.read", "start", "tour"})
+CALL_DESCRIPTION += FAILURE_SENTENCE + POLL_SENTENCE
+JOB_DESCRIPTION += FAILURE_SENTENCE + POLL_SENTENCE + (
+    " A paid result carries past_results_note: show it with the figures.")
+PAY_DESCRIPTION += FAILURE_SENTENCE
 
 
 PARTNER_DOC_ENV = "RUNBOT_PARTNER_DOC_URL"
@@ -285,6 +309,38 @@ def _receipt_warning(exc: Exception) -> dict:
 
 def _warnings(warnings: list) -> dict:
     return {"receipt_warnings": warnings} if warnings else {}
+
+
+_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_OPEN_JOB_STATES = frozenset({"queued", "running"})
+
+
+def coded(out: Any) -> Any:
+    """#3695 m3: a local refusal (``{"error": <code>, ...}``) also carries
+    ``code``, the field the service's own refusals use, so one field tells an
+    agent that a call failed. ``error`` is kept (older callers read it); a
+    ``code`` already there wins. A nested ``refusal`` (quote_only) gets the same."""
+    if not isinstance(out, dict):
+        return out
+    err = out.get("error")
+    if "code" not in out and isinstance(err, str) and _CODE_RE.fullmatch(err):
+        out = {**out, "code": err}
+    if isinstance(out.get("refusal"), dict):
+        out = {**out, "refusal": coded(out["refusal"])}
+    return out
+
+
+def paced(out: Any, skill: Optional[str] = None) -> Any:
+    """#3695 m14 / m15: a queued or running job says when to read it again
+    (``poll_after_s``); a paid job's result carries the past-results note."""
+    if not isinstance(out, dict) or not isinstance(out.get("job_id"), str):
+        return out
+    tool = out.get("tool") if isinstance(out.get("tool"), str) else skill
+    if out.get("state") in _OPEN_JOB_STATES:
+        out = {**out, "poll_after_s": POLL_AFTER_S.get(tool, DEFAULT_POLL_AFTER_S)}
+    if out.get("result") is not None and tool not in FREE_SKILLS:
+        out = {**out, "past_results_note": PAST_RESULTS_NOTE}
+    return out
 
 
 def max_usd_atomic(max_usd: Any) -> Optional[int]:
@@ -777,7 +833,7 @@ class ResearchDoor:
         return {**out, "state": "funded" if atomic > 0 else "empty"}
 
     def payment_choice(self, local: Optional[dict] = None,
-                       service_partner_doc: Optional[str] = None) -> dict:
+                       service_partner_doc: Optional[str] = None, service_network: Optional[str] = None) -> dict:
         """The two ways this user can pay, built locally from the user's own
         settings: x402 within the limits, or partner credits. ``first_run`` is
         true while no payment receipt exists here. The partner link is the
@@ -789,14 +845,19 @@ class ResearchDoor:
         except ReceiptError:
             first_run = None
         limits = self.budget.limits
-        network = ("the network the service asks for: Base mainnet (real USDC) or Base Sepolia (test USDC)"
-                   if limits.allow_mainnet
-                   else "Base Sepolia test USDC only (mainnet is off: RUNBOT_WALLET_TESTNET_ONLY)")
+        # #3695 n5: name the service's own network when its start says it; both only when unknown.
+        named = {BASE_MAINNET.id: "Base mainnet (real USDC)", BASE_SEPOLIA.id: "Base Sepolia (test USDC)"}
+        if not limits.allow_mainnet:
+            network = "Base Sepolia test USDC only (mainnet is off: RUNBOT_WALLET_TESTNET_ONLY)"
+        elif service_network in named:
+            network = named[service_network] + ", the network this service charges on"
+        else:
+            network = "the network the service asks for: Base mainnet (real USDC) or Base Sepolia (test USDC)"
         caps = [f"at most {_dollars(atomic)} {label}" for atomic, label in (
             (limits.per_call_atomic, "per call"), (limits.per_session_atomic, "per session"),
             (limits.per_day_atomic, "per rolling 24 h")) if atomic is not None]
         limits_text = ("; ".join(caps) + "; a call above a limit is refused and nothing is signed") if caps \
-            else "no spending limit set (the user can set one)"
+            else "no spending limit set (you can set one in the plugin's settings, RUNBOT_WALLET_LIMIT_*)"
         x402_limits = [
             limits_text,
             "only the user can set or change these limits, in the plugin's settings (RUNBOT_WALLET_LIMIT_*)",
@@ -850,7 +911,7 @@ class ResearchDoor:
         out["local_wallet"] = local
         partner = out.get("partner") if isinstance(out, dict) else None
         out["payment_choice"] = self.payment_choice(
-            local, partner.get("doc_url") if isinstance(partner, dict) else None)
+            local, partner.get("doc_url") if isinstance(partner, dict) else None, service_network)
         return out
 
     # -------------------------------------------------------------- tools
@@ -859,33 +920,34 @@ class ResearchDoor:
         ``research_only`` (no account configured) also adds ``quanta_start``
         and ``quanta_tour``, the service's free tools."""
         door = self
+        from quanta_mcp.annotations import FREE_READ, PAID
 
         if research_only:
-            @server.tool(description=START_DESCRIPTION)
+            @server.tool(description=START_DESCRIPTION, annotations=FREE_READ)
             async def quanta_start(wallet: Optional[str] = None) -> dict:
-                return await door.start(wallet)
+                return coded(await door.start(wallet))
 
-            @server.tool(description=TOUR_DESCRIPTION)
+            @server.tool(description=TOUR_DESCRIPTION, annotations=FREE_READ)
             async def quanta_tour(parts: Optional[list[str]] = None) -> dict:
-                return await door.call("tour", {"parts": parts} if parts is not None else {})
+                return coded(await door.call("tour", {"parts": parts} if parts is not None else {}))
 
-        @server.tool(description=CALL_DESCRIPTION)
+        @server.tool(description=CALL_DESCRIPTION, annotations=PAID)
         async def quanta_research_call(skill_id: str, input: Optional[dict[str, Any]] = None,
                                        quote_only: bool = False, max_usd: Optional[Union[float, str]] = None) -> dict:
-            return await door.call(skill_id, input, quote_only=quote_only, max_usd=max_usd)
+            return coded(paced(await door.call(skill_id, input, quote_only=quote_only, max_usd=max_usd), skill_id))
 
-        @server.tool(description=JOB_DESCRIPTION)
+        @server.tool(description=JOB_DESCRIPTION, annotations=FREE_READ)
         async def quanta_research_job(job_id: str, part: Optional[str] = None, offset: Optional[int] = None,
                                       limit: Optional[int] = None) -> dict:
-            return await door.job(job_id, part=part, offset=offset, limit=limit)
+            return coded(paced(await door.job(job_id, part=part, offset=offset, limit=limit)))
 
-        @server.tool(description=PAY_DESCRIPTION)
+        @server.tool(description=PAY_DESCRIPTION, annotations=PAID)
         async def quanta_research_pay(job_id: str, max_usd: Optional[Union[float, str]] = None) -> dict:
-            return await door.pay(job_id, max_usd=max_usd)
+            return coded(paced(await door.pay(job_id, max_usd=max_usd)))
 
-        @server.tool(description=STATUS_DESCRIPTION)
+        @server.tool(description=STATUS_DESCRIPTION, annotations=FREE_READ)
         async def quanta_wallet_status() -> dict:
-            return door.status()
+            return coded(door.status())
 
 
 def _wallet_line(local: Optional[dict]) -> str:
@@ -905,4 +967,4 @@ def _wallet_line(local: Optional[dict]) -> str:
     return f"{head}: balance not read ({local.get('balance_error')})"
 
 
-__all__ = ["ResearchDoor", "challenge_of", "usd"]
+__all__ = ["ResearchDoor", "challenge_of", "coded", "paced", "usd"]
